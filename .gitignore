@@ -37,6 +37,8 @@ yarn-error.log*
 # local portal data & whatsapp auth sessions
 /data/
 whatsapp-bridge/wa-auth/
+package-lock.json
+whatsapp-bridge/package-lock.json
 
 # vercel
 .vercel

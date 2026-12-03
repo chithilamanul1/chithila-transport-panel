@@ -4,8 +4,8 @@ FROM node:22-alpine AS base
 FROM base AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+COPY package.json ./
+RUN npm install --legacy-peer-deps
 
 FROM base AS builder
 WORKDIR /app
