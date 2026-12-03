@@ -157,15 +157,17 @@ export function AdminDashboard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleLoadDemo}
-              disabled={seeding}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Database className="w-3.5 h-3.5 text-amber-400" />
-              {seeding ? "Seeding..." : "Load Demo Data"}
-            </button>
+            {demoMode && (
+              <button
+                type="button"
+                onClick={handleLoadDemo}
+                disabled={seeding}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5 text-amber-400" />
+                {seeding ? "Seeding..." : "Load Demo Data"}
+              </button>
+            )}
 
             <button
               type="button"
@@ -374,9 +376,9 @@ export function AdminDashboard({
                 <div>
                   <p className="font-bold text-slate-800">No POs in this tab</p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Click <strong>&ldquo;Load Demo Data&rdquo;</strong> in the top bar to test
-                    with sample Hayleys POs (`DAC-1694`, `41-4239`, `6530010932`), or sync
-                    Gmail/Titan.
+                    {demoMode
+                      ? 'Click "Load Demo Data" or sync Gmail/Titan to load POs.'
+                      : 'Click "Sync Gmail / Titan Now" in the top bar to fetch live Hayleys / Advantis PO emails.'}
                   </p>
                 </div>
               </div>
