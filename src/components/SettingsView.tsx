@@ -194,15 +194,22 @@ export function SettingsView({
               <div className="flex justify-between">
                 <span>Database / Storage:</span>
                 <strong className="text-slate-900">
-                  {integrations.mongoConfigured
-                    ? "Dokploy MongoDB"
-                    : integrations.postgresConfigured
-                      ? "Dokploy PostgreSQL"
-                      : integrations.supabaseConfigured
-                        ? "Supabase Cloud"
-                        : "Local Volume"}
+                  {integrations.mongoConnected
+                    ? "Dokploy MongoDB (Connected)"
+                    : integrations.mongoConfigured
+                      ? "MongoDB Error (Using Fallback)"
+                      : integrations.postgresConfigured
+                        ? "Dokploy PostgreSQL"
+                        : integrations.supabaseConfigured
+                          ? "Supabase Cloud"
+                          : "Local Volume"}
                 </strong>
               </div>
+              {Boolean(integrations.mongoError) && (
+                <div className="text-[11px] text-rose-600 font-medium">
+                  MongoDB error: {String(integrations.mongoError)}
+                </div>
+              )}
               <div className="flex justify-between">
                 <span>OpenRouter AI Key:</span>
                 <strong className="text-slate-900">

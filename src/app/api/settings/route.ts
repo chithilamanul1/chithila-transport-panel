@@ -9,7 +9,7 @@ import {
   updateCompanySettings,
 } from "@/lib/db";
 import { isGmailOAuthConfigured } from "@/lib/gmail";
-import { isMongoConfigured } from "@/lib/mongo";
+import { checkMongoHealth } from "@/lib/mongo";
 import { isPostgresConfigured } from "@/lib/pg";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { isTitanMailConfigured } from "@/lib/titan";
@@ -37,18 +37,21 @@ export async function GET() {
     return NextResponse.json({ error: "Admin access required" }, { status: 403 });
   }
 
-  const [settings, gmailToken, submissionLogs, whatsappLogs] = await Promise.all([
+  const [settings, gmailToken, submissionLogs, whatsappLogs, mongo] = await Promise.all([
     getCompanySettings(),
     getLatestGmailToken(),
     listSubmissionLogs(20),
     listWhatsAppLogs(20),
+    checkMongoHealth(),
   ]);
 
   return NextResponse.json({
     settings,
     integrations: {
       demoMode: process.env.DEMO_MODE === "true",
-      mongoConfigured: isMongoConfigured(),
+      mongoConfigured: mongo.configured,
+      mongoConnected: mongo.connected,
+      mongoError: mongo.error,
       postgresConfigured: isPostgresConfigured(),
       supabaseConfigured: isSupabaseConfigured(),
       gmailOAuthConfigured: isGmailOAuthConfigured(),
