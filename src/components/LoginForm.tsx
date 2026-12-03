@@ -3,6 +3,7 @@
 import { KeyRound, ShieldCheck, Truck, User } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { InstallAppButton } from "./InstallAppButton";
 
 export function LoginForm({ demoMode }: { demoMode: boolean }) {
   const router = useRouter();
@@ -175,9 +176,12 @@ export function LoginForm({ demoMode }: { demoMode: boolean }) {
           </form>
         </div>
 
-        <p className="text-center text-xs text-slate-500 mt-5">
-          chithilatransport.lk &bull; Secure Logistics Operations
-        </p>
+        <div className="mt-5 flex flex-col items-center gap-3">
+          <InstallAppButton />
+          <p className="text-center text-xs text-slate-500">
+            chithilatransport.lk &bull; Secure Logistics Operations
+          </p>
+        </div>
       </div>
     </div>
   );

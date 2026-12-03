@@ -15,12 +15,18 @@ export const metadata: Metadata = {
     icon: "/images/chithila-logo.png",
     apple: "/images/chithila-logo.png",
   },
+  appleWebApp: {
+    capable: true,
+    title: "Chithila PO",
+    statusBarStyle: "black-translucent",
+  },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
+  themeColor: "#0f172a",
 };
 
 export default function RootLayout({

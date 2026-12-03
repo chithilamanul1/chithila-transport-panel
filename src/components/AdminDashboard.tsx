@@ -22,6 +22,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { getDocTypeLabel, type PORequestRecord, type PublicPortalUser } from "@/lib/types";
 import { DriversPanel } from "./DriversPanel";
+import { InstallAppButton } from "./InstallAppButton";
 import { MonthlySheetPanel } from "./MonthlySheetPanel";
 import { StatusBadge } from "./StatusBadge";
 import { UploadDispatchModal } from "./UploadDispatchModal";
@@ -157,6 +158,7 @@ export function AdminDashboard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <InstallAppButton />
             {demoMode && (
               <button
                 type="button"

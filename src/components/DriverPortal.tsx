@@ -25,6 +25,7 @@ import {
   type PORequestRecord,
   type PublicPortalUser,
 } from "@/lib/types";
+import { InstallAppButton } from "./InstallAppButton";
 import { StatusBadge } from "./StatusBadge";
 
 function formatBytes(bytes: number): string {
@@ -277,6 +278,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <InstallAppButton compact />
             {user.role === "ADMIN" && (
               <button
                 type="button"
