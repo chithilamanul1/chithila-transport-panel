@@ -1,0 +1,185 @@
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+export const DOC_TYPES = [
+  { value: "GATE_PASS", label: "Gate Pass", hint: "Hayleys / Warehouse / Port Gate Pass" },
+  { value: "BOI_PASS", label: "BOI Pass", hint: "Board of Investment Entry / Exit Pass" },
+  { value: "HIGHWAY_PASS", label: "Highway Pass", hint: "Expressway / Toll Receipt" },
+  { value: "CUSDEC", label: "Cusdec", hint: "Sri Lanka Customs Declaration" },
+  { value: "POD", label: "Delivery Note / POD", hint: "Signed Proof of Delivery / Dispatch Note" },
+  { value: "SEAL_PHOTO", label: "Seal / Container Photo", hint: "Lorry / Container Seal Photo" },
+  { value: "OTHER", label: "Other Document", hint: "Any supporting transport document" },
+] as const;
+
+export type DocType = (typeof DOC_TYPES)[number]["value"];
+
+export function getDocTypeLabel(docType: DocType, customLabel?: string | null): string {
+  if (docType === "OTHER" && customLabel?.trim()) {
+    return customLabel.trim();
+  }
+  return DOC_TYPES.find((d) => d.value === docType)?.label ?? docType;
+}
+
+export type UserRole = "ADMIN" | "DRIVER";
+export type MailProvider = "gmail" | "titan" | "demo";
+export type POStatus = "PENDING" | "DOCS_STAGED" | "SUBMITTED" | "ERROR";
+
+export interface PortalUser {
+  id: string;
+  username: string;
+  full_name: string;
+  phone: string | null;
+  role: UserRole;
+  assigned_vehicle: string | null;
+  pin_hash: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PublicPortalUser = Omit<PortalUser, "pin_hash">;
+
+export function toPublicUser(user: PortalUser): PublicPortalUser {
+  const copy: Partial<PortalUser> = { ...user };
+  delete copy.pin_hash;
+  return copy as PublicPortalUser;
+}
+
+export interface GmailTokenRecord {
+  id: string;
+  email: string;
+  access_token: string;
+  refresh_token: string;
+  scope: string | null;
+  token_type: string;
+  expiry_date: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PODocumentRecord {
+  id: string;
+  po_request_id: string;
+  doc_type: DocType;
+  custom_label: string | null;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  storage_path: string;
+  file_url: string;
+  source: "DRIVER_PORTAL" | "ADMIN_PORTAL" | "WHATSAPP";
+  uploaded_by_id: string | null;
+  uploaded_by_name: string;
+  created_at: string;
+}
+
+export interface PORequestRecord {
+  id: string;
+  po_number: string;
+  vendor: string;
+  ref_no: string;
+  cusdec_no: string;
+  cusdec_close_on: string;
+  vehicle_no: string;
+  container_no: string;
+  vehicle_size: string;
+  seal_no: string;
+
+  mail_provider: MailProvider;
+  gmail_message_id: string | null;
+  gmail_thread_id: string | null;
+  rfc_message_id: string | null;
+  email_subject: string;
+  from_email: string;
+  to_emails: string[];
+  cc_emails: string[];
+  email_received_at: string;
+  reminder_count: number;
+
+  status: POStatus;
+  zip_url: string | null;
+  zip_filename: string | null;
+  submitted_at: string | null;
+  submitted_by: string | null;
+  notes: string | null;
+
+  created_at: string;
+  updated_at: string;
+  documents?: PODocumentRecord[];
+}
+
+export interface CompanySettings {
+  id: string;
+  company_name: string;
+  signatory_name: string;
+  signatory_title: string;
+  phone_primary: string;
+  phone_secondary: string;
+  company_email: string;
+  titan_email: string;
+  website_url: string;
+  office_address: string;
+  logo_url: string;
+  accent_color: string;
+  include_doc_list_in_email: boolean;
+  ai_enabled: boolean;
+  openrouter_model: string;
+  updated_at: string;
+}
+
+export interface WhatsAppMessageLog {
+  id: string;
+  sender_phone: string;
+  sender_name: string | null;
+  message_text: string;
+  media_count: number;
+  matched_po_id: string | null;
+  matched_po_number: string | null;
+  ai_confidence: number | null;
+  ai_summary: string | null;
+  status: "RECEIVED" | "MATCHED" | "UNMATCHED" | "ERROR";
+  created_at: string;
+}
+
+export interface SubmissionLogRecord {
+  id: string;
+  po_request_id: string;
+  po_number: string;
+  mail_provider: MailProvider;
+  zip_filename: string;
+  file_count: number;
+  file_names: string[];
+  to_recipients: string[];
+  cc_recipients: string[];
+  sent_message_id: string | null;
+  status: "SUCCESS" | "DEMO_SUCCESS" | "FAILED";
+  error_message: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface DriverDailyUploadRecord {
+  id: string;
+  trip_date: string; // YYYY-MM-DD
+  driver_id: string | null;
+  driver_name: string;
+  vehicle_no: string;
+  doc_type: DocType;
+  custom_label: string | null;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  storage_path: string;
+  file_url: string;
+  notes: string | null;
+  matched_po_id: string | null;
+  matched_po_number: string | null;
+  match_reason: string | null;
+  status: "UNMATCHED" | "MATCHED" | "SUBMITTED";
+  created_at: string;
+  updated_at: string;
+}

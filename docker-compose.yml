@@ -1,0 +1,92 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: chithila-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-chithila_po}
+      - POSTGRES_USER=${POSTGRES_USER:-chithila}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-chithila_strong_pass_2026}
+    volumes:
+      - chithila_pg_data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chithila} -d ${POSTGRES_DB:-chithila_po}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  chithila-po-portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: chithila-po-portal
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATA_DIR=/app/data
+      - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL:-https://chithilatransport.lk}
+      - DEMO_MODE=${DEMO_MODE:-false}
+      - AUTH_SECRET=${AUTH_SECRET}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PIN=${ADMIN_PIN:-2580}
+      - CRON_SECRET=${CRON_SECRET}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://chithila:chithila_strong_pass_2026@postgres:5432/chithila_po}
+      - NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL:-}
+      - NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY:-}
+      - SUPABASE_STORAGE_BUCKET=${SUPABASE_STORAGE_BUCKET:-po-zips}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI:-https://chithilatransport.lk/api/auth/gmail/callback}
+      - GMAIL_TARGET_SENDER_DOMAIN=${GMAIL_TARGET_SENDER_DOMAIN:-advantis.world}
+      - GMAIL_SUBJECT_KEYWORD=${GMAIL_SUBJECT_KEYWORD:-CHITHILA PO REPORT}
+      - TITAN_ENABLED=${TITAN_ENABLED:-false}
+      - TITAN_EMAIL=${TITAN_EMAIL:-}
+      - TITAN_PASSWORD=${TITAN_PASSWORD:-}
+      - TITAN_IMAP_HOST=${TITAN_IMAP_HOST:-imap.titan.email}
+      - TITAN_IMAP_PORT=${TITAN_IMAP_PORT:-993}
+      - TITAN_SMTP_HOST=${TITAN_SMTP_HOST:-smtp.titan.email}
+      - TITAN_SMTP_PORT=${TITAN_SMTP_PORT:-465}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-google/gemini-2.5-flash}
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - ADMIN_WHATSAPP_NUMBER=${ADMIN_WHATSAPP_NUMBER:-94711770186}
+      - WHATSAPP_BRIDGE_URL=http://whatsapp-bridge:3001
+      - WHATSAPP_BRIDGE_SECRET=${WHATSAPP_BRIDGE_SECRET:-chithila_bridge_secret_2026}
+      - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-chithila_wa_verify_2026}
+      - WHATSAPP_ACCESS_TOKEN=${WHATSAPP_ACCESS_TOKEN:-}
+      - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+    volumes:
+      - chithila_portal_data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  whatsapp-bridge:
+    build:
+      context: ./whatsapp-bridge
+      dockerfile: Dockerfile
+    container_name: chithila-whatsapp-bridge
+    restart: unless-stopped
+    depends_on:
+      - chithila-po-portal
+    environment:
+      - PORT=3001
+      - WA_AUTH_DIR=/app/wa-auth
+      - PORTAL_INGEST_URL=http://chithila-po-portal:3000/api/whatsapp/ingest
+      - WHATSAPP_BRIDGE_SECRET=${WHATSAPP_BRIDGE_SECRET:-chithila_bridge_secret_2026}
+    volumes:
+      - chithila_wa_auth:/app/wa-auth
+
+volumes:
+  chithila_pg_data:
+  chithila_portal_data:
+  chithila_wa_auth:

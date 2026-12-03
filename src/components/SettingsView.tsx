@@ -1,0 +1,516 @@
+"use client";
+
+import {
+  ArrowLeft,
+  Bot,
+  CheckCircle2,
+  Globe,
+  Mail,
+  Save,
+  Server,
+  Sparkles,
+} from "lucide-react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import type { CompanySettings } from "@/lib/types";
+
+const OPENROUTER_MODELS = [
+  { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (Configured Default - Fast & Accurate)" },
+  { id: "google/gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (Ultra Low Cost)" },
+  { id: "google/gemini-2.0-flash-lite-001", label: "Gemini 2.0 Flash Lite (Low Cost)" },
+  { id: "openai/gpt-4o-mini", label: "OpenAI GPT-4o Mini (Reliable JSON)" },
+  { id: "meta-llama/llama-3.1-8b-instruct", label: "Llama 3.1 8B Instruct (Budget)" },
+];
+
+export function SettingsView({
+  gmailQueryStatus,
+}: {
+  gmailQueryStatus?: { connected?: string; error?: string };
+}) {
+  const [settings, setSettings] = useState<CompanySettings | null>(null);
+  const [integrations, setIntegrations] = useState<Record<string, unknown>>({});
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/settings")
+      .then((r) => r.json())
+      .then((data) => {
+        setSettings(data.settings);
+        setIntegrations(data.integrations || {});
+      });
+  }, []);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSettings(data.settings);
+        setMessage("Settings and Email Signature saved!");
+      } else {
+        setMessage(data.error || "Failed to save settings");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!settings) {
+    return (
+      <div className="min-h-screen bg-slate-50 p-8 text-center text-slate-500">
+        Loading portal settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-16">
+      <header className="bg-slate-900 text-white border-b border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/dashboard"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div>
+              <h1 className="text-lg font-bold">
+                Settings, Email Signature &amp; Connections
+              </h1>
+              <p className="text-xs text-slate-400">
+                Gmail OAuth, Titan Mail (chithilatransport.lk), OpenRouter AI, and Dokploy
+              </p>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {gmailQueryStatus?.connected && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-semibold">
+            Connected Gmail account: {gmailQueryStatus.connected}
+          </div>
+        )}
+        {gmailQueryStatus?.error && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold">
+            Gmail OAuth error: {gmailQueryStatus.error}
+          </div>
+        )}
+        {message && (
+          <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-sm font-semibold">
+            {message}
+          </div>
+        )}
+
+        {/* Integration Status Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Gmail OAuth Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between gap-4">
+            <div>
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-rose-600" />
+                  Gmail OAuth 2.0
+                </h2>
+                <span
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                    integrations.gmailConnectedEmail
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {integrations.gmailConnectedEmail ? "Connected" : "Not Connected"}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-2">
+                {integrations.gmailConnectedEmail
+                  ? `Authorized: ${String(integrations.gmailConnectedEmail)}`
+                  : "Connect chithilatransport01@gmail.com to read @advantis.world PO tables and send Reply-Alls."}
+              </p>
+            </div>
+            <a
+              href="/api/auth/gmail"
+              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold text-center"
+            >
+              {integrations.gmailConnectedEmail ? "Reconnect Gmail Account" : "Connect Gmail Account"}
+            </a>
+          </div>
+
+          {/* Titan Mail Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-2">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Globe className="w-4 h-4 text-blue-600" />
+                Titan Mail (@chithilatransport.lk)
+              </h2>
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                  integrations.titanConfigured
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {integrations.titanConfigured ? "Enabled" : "Env Not Set"}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Configured via Dokploy environment variables:{" "}
+              <code>TITAN_ENABLED=true</code>, <code>TITAN_EMAIL</code>,{" "}
+              <code>TITAN_PASSWORD</code> (<code>imap.titan.email:993</code> &amp;{" "}
+              <code>smtp.titan.email:465</code>).
+            </p>
+            {Boolean(integrations.titanEmail) && (
+              <div className="text-xs font-semibold text-slate-800">
+                Mailbox: {String(integrations.titanEmail)}
+              </div>
+            )}
+          </div>
+
+          {/* Dokploy + Supabase + AI Status */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-2">
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Server className="w-4 h-4 text-emerald-600" />
+              Infrastructure &amp; AI
+            </h2>
+            <div className="text-xs space-y-1.5 text-slate-600">
+              <div className="flex justify-between">
+                <span>Database / Storage:</span>
+                <strong className="text-slate-900">
+                  {integrations.postgresConfigured
+                    ? "Dokploy PostgreSQL"
+                    : integrations.supabaseConfigured
+                      ? "Supabase Cloud"
+                      : "Local Volume"}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span>OpenRouter AI Key:</span>
+                <strong className="text-slate-900">
+                  {integrations.openRouterConfigured ? "Configured" : "Fallback Regex"}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span>Discord Alerts:</span>
+                <strong className="text-slate-900">
+                  {integrations.discordConfigured ? "Active" : "Not Set"}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span>Demo Mode:</span>
+                <strong className="text-slate-900">
+                  {integrations.demoMode ? "ON (Safe Test)" : "OFF (Live Send)"}
+                </strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Form: Email Signature + OpenRouter AI Model */}
+        <form onSubmit={handleSave} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-blue-600" />
+              Professional Email Signature
+            </h2>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Company Name
+                </label>
+                <input
+                  type="text"
+                  value={settings.company_name}
+                  onChange={(e) => setSettings({ ...settings, company_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Accent Color
+                </label>
+                <input
+                  type="color"
+                  value={settings.accent_color}
+                  onChange={(e) => setSettings({ ...settings, accent_color: e.target.value })}
+                  className="w-full h-10 p-1 rounded-xl border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Signatory Name
+                </label>
+                <input
+                  type="text"
+                  value={settings.signatory_name}
+                  onChange={(e) => setSettings({ ...settings, signatory_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Title / Role
+                </label>
+                <input
+                  type="text"
+                  value={settings.signatory_title}
+                  onChange={(e) => setSettings({ ...settings, signatory_title: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Primary Phone / Hotline
+                </label>
+                <input
+                  type="text"
+                  value={settings.phone_primary}
+                  onChange={(e) => setSettings({ ...settings, phone_primary: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Secondary Phone (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={settings.phone_secondary}
+                  onChange={(e) => setSettings({ ...settings, phone_secondary: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Reply Email Display
+                </label>
+                <input
+                  type="email"
+                  value={settings.company_email}
+                  onChange={(e) => setSettings({ ...settings, company_email: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Website URL
+                </label>
+                <input
+                  type="text"
+                  value={settings.website_url}
+                  onChange={(e) => setSettings({ ...settings, website_url: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Office Address
+              </label>
+              <input
+                type="text"
+                value={settings.office_address}
+                onChange={(e) => setSettings({ ...settings, office_address: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Company Logo Image URL (Optional, HTTPS)
+              </label>
+              <input
+                type="url"
+                placeholder="https://chithilatransport.lk/logo.png"
+                value={settings.logo_url}
+                onChange={(e) => setSettings({ ...settings, logo_url: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={settings.include_doc_list_in_email}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    include_doc_list_in_email: e.target.checked,
+                  })
+                }
+              />
+              Auto-list document tags (Gate Pass, BOI Pass, Cusdec) in email body
+            </label>
+
+            {/* OpenRouter AI Model Selector */}
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Bot className="w-4 h-4 text-emerald-600" />
+                OpenRouter Low-Cost AI Model
+              </h3>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={settings.ai_enabled}
+                  onChange={(e) => setSettings({ ...settings, ai_enabled: e.target.checked })}
+                />
+                Enable OpenRouter AI for WhatsApp PO matching &amp; doc classification
+              </label>
+              <select
+                value={
+                  OPENROUTER_MODELS.some((m) => m.id === settings.openrouter_model)
+                    ? settings.openrouter_model
+                    : "custom"
+                }
+                onChange={(e) => {
+                  if (e.target.value !== "custom") {
+                    setSettings({ ...settings, openrouter_model: e.target.value });
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+              >
+                {OPENROUTER_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+                <option value="custom">Custom OpenRouter Model ID</option>
+              </select>
+              <input
+                type="text"
+                value={settings.openrouter_model}
+                onChange={(e) => setSettings({ ...settings, openrouter_model: e.target.value })}
+                placeholder="google/gemini-2.5-flash-lite"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? "Saving..." : "Save Settings & Signature"}
+            </button>
+          </div>
+
+          {/* Live Signature Preview */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4 h-fit">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">
+                Live Signature Preview (Hayleys Inbox)
+              </h2>
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            </div>
+
+            <div className="p-5 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-900 space-y-3">
+              <p>Dear Team,</p>
+              <p>
+                Please find attached the supporting documents for{" "}
+                <strong>PO 6530010932</strong> (Vehicle No: <strong>41-4239</strong>, Ref
+                No: <strong>FZ-CUL-26/12-0000418</strong>).
+              </p>
+              {settings.include_doc_list_in_email && (
+                <p className="text-xs text-slate-600">
+                  <strong>Included Documents:</strong> Gate Pass • BOI Pass • Cusdec
+                </p>
+              )}
+              <p>Best Regards,</p>
+
+              <div className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-sm">
+                <div className="grid grid-cols-1 sm:grid-cols-[200px_1fr]">
+                  {/* Left Brand Panel */}
+                  <div
+                    className="p-4 flex flex-col items-center justify-center text-center bg-slate-50"
+                    style={{ borderRight: `4px solid ${settings.accent_color}` }}
+                  >
+                    {settings.logo_url && (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={settings.logo_url}
+                        alt={settings.company_name}
+                        className="w-36 h-auto object-contain mb-2"
+                      />
+                    )}
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-800">
+                      Free Zone &amp; Container Logistics
+                    </div>
+                    <div className="text-[9px] text-slate-500 mt-0.5">
+                      BOI &bull; Customs &bull; Islandwide Fleet
+                    </div>
+                  </div>
+
+                  {/* Right Contact Details Panel */}
+                  <div className="p-4 space-y-2">
+                    <div>
+                      <div className="text-lg font-extrabold text-slate-900 leading-tight">
+                        {settings.signatory_name.split(" ")[0]}{" "}
+                        <span style={{ color: settings.accent_color }}>
+                          {settings.signatory_name.split(" ").slice(1).join(" ")}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold text-slate-600">
+                        {settings.signatory_title} &bull; {settings.company_name}
+                      </div>
+                    </div>
+                    <div className="h-0.5 bg-slate-200" />
+                    <div className="text-[11px] text-slate-700 space-y-1">
+                      {settings.phone_primary && (
+                        <div>
+                          <strong style={{ color: settings.accent_color }}>TEL:</strong>{" "}
+                          {settings.phone_primary}
+                        </div>
+                      )}
+                      {settings.phone_secondary && (
+                        <div>
+                          <strong style={{ color: settings.accent_color }}>ALT:</strong>{" "}
+                          {settings.phone_secondary}
+                        </div>
+                      )}
+                      {settings.website_url && (
+                        <div>
+                          <strong style={{ color: settings.accent_color }}>WEB:</strong>{" "}
+                          <span className="font-semibold text-slate-900">
+                            {settings.website_url.replace(/^https?:\/\//, "")}
+                          </span>
+                        </div>
+                      )}
+                      {settings.company_email && (
+                        <div>
+                          <strong style={{ color: settings.accent_color }}>MAIL:</strong>{" "}
+                          {settings.company_email}
+                        </div>
+                      )}
+                      {settings.office_address && (
+                        <div>
+                          <strong style={{ color: settings.accent_color }}>ADDR:</strong>{" "}
+                          {settings.office_address}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 p-2.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-500">
+                Dispatched automatically by <strong>{settings.company_name}</strong> PO &amp;
+                Document Portal ({settings.website_url || "https://chithilatransport.lk"}).
+              </div>
+            </div>
+          </div>
+        </form>
+      </main>
+    </div>
+  );
+}

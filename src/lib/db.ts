@@ -1,0 +1,1498 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { getPgPool } from "./pg";
+import { getSupabaseAdmin } from "./supabase";
+import type {
+  CompanySettings,
+  DocType,
+  DriverDailyUploadRecord,
+  GmailTokenRecord,
+  MailProvider,
+  PODocumentRecord,
+  PORequestRecord,
+  POStatus,
+  PortalUser,
+  SubmissionLogRecord,
+  UserRole,
+  WhatsAppMessageLog,
+} from "./types";
+
+interface LocalStore {
+  users: PortalUser[];
+  gmail_tokens: GmailTokenRecord[];
+  po_requests: PORequestRecord[];
+  po_documents: PODocumentRecord[];
+  driver_daily_uploads: DriverDailyUploadRecord[];
+  company_settings: CompanySettings;
+  whatsapp_messages: WhatsAppMessageLog[];
+  submission_logs: SubmissionLogRecord[];
+}
+
+const DEFAULT_SETTINGS: CompanySettings = {
+  id: "default",
+  company_name: "CHITHILA TRANSPORT SERVICE",
+  signatory_name: "Chithila Manul",
+  signatory_title: "Owner",
+  phone_primary: "011 225 4016 | 077 522 0563 (WhatsApp) | 078 522 0563",
+  phone_secondary: "077 413 9621 | 072 413 9621 | 072 838 2638",
+  company_email: "chithilatransport01@gmail.com",
+  titan_email: process.env.TITAN_EMAIL || "",
+  website_url: "https://chithilatransport.lk",
+  office_address: "No. 20/A, Amuna Road, Seeduwa",
+  logo_url: "/images/chithila-logo.png",
+  accent_color: "#1d4ed8",
+  include_doc_list_in_email: true,
+  ai_enabled: true,
+  openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
+  updated_at: new Date().toISOString(),
+};
+
+export function hashPin(pin: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(pin, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPinHash(pin: string, storedHash: string): boolean {
+  const [salt, key] = storedHash.split(":");
+  if (!salt || !key) return false;
+  const derived = crypto.scryptSync(pin, salt, 64);
+  const keyBuf = Buffer.from(key, "hex");
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+function getDbFilePath(): string {
+  const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), process.env.DATA_DIR || "./data");
+  return path.join(/*turbopackIgnore: true*/ dataDir, "portal-db.json");
+}
+
+let writeQueue = Promise.resolve();
+
+async function readLocalStore(): Promise<LocalStore> {
+  const filePath = getDbFilePath();
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    const parsed = JSON.parse(raw) as Partial<LocalStore>;
+    return {
+      users: parsed.users || [],
+      gmail_tokens: parsed.gmail_tokens || [],
+      po_requests: parsed.po_requests || [],
+      po_documents: parsed.po_documents || [],
+      driver_daily_uploads: parsed.driver_daily_uploads || [],
+      company_settings: { ...DEFAULT_SETTINGS, ...(parsed.company_settings || {}) },
+      whatsapp_messages: parsed.whatsapp_messages || [],
+      submission_logs: parsed.submission_logs || [],
+    };
+  } catch {
+    return {
+      users: [],
+      gmail_tokens: [],
+      po_requests: [],
+      po_documents: [],
+      driver_daily_uploads: [],
+      company_settings: { ...DEFAULT_SETTINGS },
+      whatsapp_messages: [],
+      submission_logs: [],
+    };
+  }
+}
+
+async function mutateLocalStore<T>(fn: (store: LocalStore) => T | Promise<T>): Promise<T> {
+  let result!: T;
+  const task = writeQueue.then(async () => {
+    const store = await readLocalStore();
+    result = await fn(store);
+    const filePath = getDbFilePath();
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, JSON.stringify(store, null, 2), "utf8");
+  });
+  writeQueue = task.catch(() => undefined);
+  await task;
+  return result;
+}
+
+export function normalizeSearchQuery(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^po[\s:\-#]*/i, "")
+    .trim()
+    .toLowerCase();
+}
+
+function normalizePgDate(val: unknown): string {
+  if (val instanceof Date) return val.toISOString();
+  return String(val ?? "");
+}
+
+function mapPgPoRow(row: Record<string, unknown>, docs: PODocumentRecord[] = []): PORequestRecord {
+  return {
+    ...(row as unknown as PORequestRecord),
+    email_received_at: normalizePgDate(row.email_received_at),
+    submitted_at: row.submitted_at ? normalizePgDate(row.submitted_at) : null,
+    created_at: normalizePgDate(row.created_at),
+    updated_at: normalizePgDate(row.updated_at),
+    to_emails: Array.isArray(row.to_emails) ? (row.to_emails as string[]) : [],
+    cc_emails: Array.isArray(row.cc_emails) ? (row.cc_emails as string[]) : [],
+    documents: docs,
+  };
+}
+
+// ============================================================================
+// USERS / DRIVERS
+// ============================================================================
+
+export async function listUsers(role?: UserRole): Promise<PortalUser[]> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = role
+      ? await pg.query("SELECT * FROM users WHERE role = $1 ORDER BY created_at DESC", [role])
+      : await pg.query("SELECT * FROM users ORDER BY created_at DESC");
+    return res.rows as PortalUser[];
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    let query = supabase.from("users").select("*").order("created_at", { ascending: false });
+    if (role) query = query.eq("role", role);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    return (data || []) as PortalUser[];
+  }
+
+  const store = await readLocalStore();
+  return store.users
+    .filter((u) => (!role ? true : u.role === role))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function findUserByUsername(username: string): Promise<PortalUser | null> {
+  const clean = username.trim().toLowerCase();
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("SELECT * FROM users WHERE LOWER(username) = $1 LIMIT 1", [clean]);
+    return (res.rows[0] as PortalUser) || null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase
+      .from("users")
+      .select("*")
+      .ilike("username", clean)
+      .maybeSingle();
+    return (data as PortalUser | null) || null;
+  }
+
+  const store = await readLocalStore();
+  return store.users.find((u) => u.username.toLowerCase() === clean) || null;
+}
+
+export async function findUserById(id: string): Promise<PortalUser | null> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("SELECT * FROM users WHERE id = $1 LIMIT 1", [id]);
+    return (res.rows[0] as PortalUser) || null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase.from("users").select("*").eq("id", id).maybeSingle();
+    return (data as PortalUser | null) || null;
+  }
+
+  const store = await readLocalStore();
+  return store.users.find((u) => u.id === id) || null;
+}
+
+export async function createDriverAccount(input: {
+  username: string;
+  full_name: string;
+  phone?: string;
+  assigned_vehicle?: string;
+  pin: string;
+}): Promise<PortalUser> {
+  const now = new Date().toISOString();
+  const record: PortalUser = {
+    id: crypto.randomUUID(),
+    username: input.username.trim().toLowerCase(),
+    full_name: input.full_name.trim(),
+    phone: input.phone?.trim() || null,
+    role: "DRIVER",
+    assigned_vehicle: input.assigned_vehicle?.trim().toUpperCase() || null,
+    pin_hash: hashPin(input.pin),
+    is_active: true,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO users (id, username, full_name, phone, role, assigned_vehicle, pin_hash, is_active, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [
+        record.id,
+        record.username,
+        record.full_name,
+        record.phone,
+        record.role,
+        record.assigned_vehicle,
+        record.pin_hash,
+        record.is_active,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
+    return res.rows[0] as PortalUser;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase.from("users").insert(record).select("*").single();
+    if (error) throw new Error(error.message);
+    return data as PortalUser;
+  }
+
+  return mutateLocalStore((store) => {
+    if (store.users.some((u) => u.username.toLowerCase() === record.username)) {
+      throw new Error(`Driver username "${record.username}" already exists.`);
+    }
+    store.users.push(record);
+    return record;
+  });
+}
+
+export async function updateDriverAccount(
+  id: string,
+  patch: {
+    full_name?: string;
+    phone?: string | null;
+    assigned_vehicle?: string | null;
+    is_active?: boolean;
+    pin?: string;
+  }
+): Promise<PortalUser | null> {
+  const now = new Date().toISOString();
+  const existing = await findUserById(id);
+  if (!existing) return null;
+
+  const updatedFields = {
+    full_name: patch.full_name !== undefined ? patch.full_name.trim() : existing.full_name,
+    phone: patch.phone !== undefined ? patch.phone?.trim() || null : existing.phone,
+    assigned_vehicle:
+      patch.assigned_vehicle !== undefined
+        ? patch.assigned_vehicle?.trim().toUpperCase() || null
+        : existing.assigned_vehicle,
+    is_active: patch.is_active !== undefined ? patch.is_active : existing.is_active,
+    pin_hash: patch.pin ? hashPin(patch.pin) : existing.pin_hash,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `UPDATE users SET full_name=$1, phone=$2, assigned_vehicle=$3, is_active=$4, pin_hash=$5, updated_at=$6
+       WHERE id=$7 RETURNING *`,
+      [
+        updatedFields.full_name,
+        updatedFields.phone,
+        updatedFields.assigned_vehicle,
+        updatedFields.is_active,
+        updatedFields.pin_hash,
+        updatedFields.updated_at,
+        id,
+      ]
+    );
+    return (res.rows[0] as PortalUser) || null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("users")
+      .update(updatedFields)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as PortalUser | null) || null;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.users.findIndex((u) => u.id === id);
+    if (idx === -1) return null;
+    store.users[idx] = { ...store.users[idx], ...updatedFields };
+    return store.users[idx];
+  });
+}
+
+export async function deleteDriverAccount(id: string): Promise<boolean> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("DELETE FROM users WHERE id=$1 AND role='DRIVER'", [id]);
+    return (res.rowCount || 0) > 0;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { error } = await supabase.from("users").delete().eq("id", id).eq("role", "DRIVER");
+    if (error) throw new Error(error.message);
+    return true;
+  }
+
+  return mutateLocalStore((store) => {
+    const before = store.users.length;
+    store.users = store.users.filter((u) => !(u.id === id && u.role === "DRIVER"));
+    return store.users.length < before;
+  });
+}
+
+// ============================================================================
+// GMAIL TOKENS
+// ============================================================================
+
+export async function getLatestGmailToken(): Promise<GmailTokenRecord | null> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("SELECT * FROM gmail_tokens ORDER BY updated_at DESC LIMIT 1");
+    return (res.rows[0] as GmailTokenRecord) || null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase
+      .from("gmail_tokens")
+      .select("*")
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    return (data as GmailTokenRecord | null) || null;
+  }
+
+  const store = await readLocalStore();
+  return (
+    store.gmail_tokens.sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0] || null
+  );
+}
+
+export async function upsertGmailToken(token: {
+  email: string;
+  access_token: string;
+  refresh_token: string;
+  scope?: string | null;
+  token_type?: string;
+  expiry_date?: number | null;
+}): Promise<GmailTokenRecord> {
+  const now = new Date().toISOString();
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO gmail_tokens (email, access_token, refresh_token, scope, token_type, expiry_date, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (email) DO UPDATE SET
+         access_token = EXCLUDED.access_token,
+         refresh_token = COALESCE(NULLIF(EXCLUDED.refresh_token, ''), gmail_tokens.refresh_token),
+         scope = EXCLUDED.scope,
+         token_type = EXCLUDED.token_type,
+         expiry_date = EXCLUDED.expiry_date,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *`,
+      [
+        token.email,
+        token.access_token,
+        token.refresh_token,
+        token.scope ?? null,
+        token.token_type || "Bearer",
+        token.expiry_date ?? null,
+        now,
+      ]
+    );
+    return res.rows[0] as GmailTokenRecord;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("gmail_tokens")
+      .upsert(
+        {
+          email: token.email,
+          access_token: token.access_token,
+          refresh_token: token.refresh_token,
+          scope: token.scope ?? null,
+          token_type: token.token_type || "Bearer",
+          expiry_date: token.expiry_date ?? null,
+          updated_at: now,
+        },
+        { onConflict: "email" }
+      )
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as GmailTokenRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    const existingIdx = store.gmail_tokens.findIndex((t) => t.email === token.email);
+    const record: GmailTokenRecord = {
+      id: existingIdx >= 0 ? store.gmail_tokens[existingIdx].id : crypto.randomUUID(),
+      email: token.email,
+      access_token: token.access_token,
+      refresh_token:
+        token.refresh_token ||
+        (existingIdx >= 0 ? store.gmail_tokens[existingIdx].refresh_token : ""),
+      scope: token.scope ?? null,
+      token_type: token.token_type || "Bearer",
+      expiry_date: token.expiry_date ?? null,
+      created_at: existingIdx >= 0 ? store.gmail_tokens[existingIdx].created_at : now,
+      updated_at: now,
+    };
+    if (existingIdx >= 0) store.gmail_tokens[existingIdx] = record;
+    else store.gmail_tokens.push(record);
+    return record;
+  });
+}
+
+// ============================================================================
+// PO REQUESTS & DOCUMENTS
+// ============================================================================
+
+export async function listPORequests(params?: {
+  status?: POStatus | "OPEN" | "ALL";
+  search?: string;
+  vehicle?: string;
+}): Promise<PORequestRecord[]> {
+  let items: PORequestRecord[] = [];
+  const pg = getPgPool();
+
+  if (pg) {
+    const [posRes, docsRes] = await Promise.all([
+      pg.query(
+        "SELECT * FROM po_requests ORDER BY reminder_count DESC, email_received_at DESC"
+      ),
+      pg.query("SELECT * FROM po_documents ORDER BY created_at ASC"),
+    ]);
+    const docsByPo = new Map<string, PODocumentRecord[]>();
+    for (const d of docsRes.rows as PODocumentRecord[]) {
+      const list = docsByPo.get(d.po_request_id) || [];
+      list.push(d);
+      docsByPo.set(d.po_request_id, list);
+    }
+    items = posRes.rows.map((r) => mapPgPoRow(r, docsByPo.get(String(r.id)) || []));
+  } else {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const { data: pos, error } = await supabase
+        .from("po_requests")
+        .select("*")
+        .order("reminder_count", { ascending: false })
+        .order("email_received_at", { ascending: false });
+      if (error) throw new Error(error.message);
+
+      const { data: docs } = await supabase
+        .from("po_documents")
+        .select("*")
+        .order("created_at", { ascending: true });
+
+      const docsByPo = new Map<string, PODocumentRecord[]>();
+      for (const doc of (docs || []) as PODocumentRecord[]) {
+        const list = docsByPo.get(doc.po_request_id) || [];
+        list.push(doc);
+        docsByPo.set(doc.po_request_id, list);
+      }
+
+      items = ((pos || []) as PORequestRecord[]).map((po) => ({
+        ...po,
+        documents: docsByPo.get(po.id) || [],
+      }));
+    } else {
+      const store = await readLocalStore();
+      items = store.po_requests
+        .map((po) => ({
+          ...po,
+          documents: store.po_documents.filter((d) => d.po_request_id === po.id),
+        }))
+        .sort((a, b) => {
+          if (b.reminder_count !== a.reminder_count) {
+            return b.reminder_count - a.reminder_count;
+          }
+          return b.email_received_at.localeCompare(a.email_received_at);
+        });
+    }
+  }
+
+  if (params?.status && params.status !== "ALL") {
+    if (params.status === "OPEN") {
+      items = items.filter((p) => p.status !== "SUBMITTED");
+    } else {
+      items = items.filter((p) => p.status === params.status);
+    }
+  }
+
+  if (params?.vehicle?.trim()) {
+    const v = params.vehicle.trim().toLowerCase();
+    items = items.filter((p) => p.vehicle_no.toLowerCase().includes(v));
+  }
+
+  if (params?.search?.trim()) {
+    const q = normalizeSearchQuery(params.search);
+    if (q) {
+      items = items.filter(
+        (p) =>
+          p.po_number.toLowerCase().includes(q) ||
+          p.vehicle_no.toLowerCase().includes(q) ||
+          p.ref_no.toLowerCase().includes(q) ||
+          p.cusdec_no.toLowerCase().includes(q) ||
+          p.seal_no.toLowerCase().includes(q)
+      );
+    }
+  }
+
+  return items;
+}
+
+export async function getPORequestById(id: string): Promise<PORequestRecord | null> {
+  const pg = getPgPool();
+  if (pg) {
+    const [poRes, docsRes] = await Promise.all([
+      pg.query("SELECT * FROM po_requests WHERE id=$1 LIMIT 1", [id]),
+      pg.query("SELECT * FROM po_documents WHERE po_request_id=$1 ORDER BY created_at ASC", [
+        id,
+      ]),
+    ]);
+    if (!poRes.rows[0]) return null;
+    return mapPgPoRow(poRes.rows[0], docsRes.rows as PODocumentRecord[]);
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data: po } = await supabase.from("po_requests").select("*").eq("id", id).maybeSingle();
+    if (!po) return null;
+    const { data: docs } = await supabase
+      .from("po_documents")
+      .select("*")
+      .eq("po_request_id", id)
+      .order("created_at", { ascending: true });
+    return {
+      ...(po as PORequestRecord),
+      documents: (docs || []) as PODocumentRecord[],
+    };
+  }
+
+  const store = await readLocalStore();
+  const po = store.po_requests.find((p) => p.id === id);
+  if (!po) return null;
+  return {
+    ...po,
+    documents: store.po_documents.filter((d) => d.po_request_id === id),
+  };
+}
+
+export async function getPORequestByNumber(poNumber: string): Promise<PORequestRecord | null> {
+  const clean = poNumber.trim();
+  const pg = getPgPool();
+  if (pg) {
+    const poRes = await pg.query("SELECT * FROM po_requests WHERE po_number=$1 LIMIT 1", [clean]);
+    if (!poRes.rows[0]) return null;
+    const docsRes = await pg.query(
+      "SELECT * FROM po_documents WHERE po_request_id=$1 ORDER BY created_at ASC",
+      [poRes.rows[0].id]
+    );
+    return mapPgPoRow(poRes.rows[0], docsRes.rows as PODocumentRecord[]);
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data: po } = await supabase
+      .from("po_requests")
+      .select("*")
+      .eq("po_number", clean)
+      .maybeSingle();
+    if (!po) return null;
+    const { data: docs } = await supabase
+      .from("po_documents")
+      .select("*")
+      .eq("po_request_id", po.id)
+      .order("created_at", { ascending: true });
+    return {
+      ...(po as PORequestRecord),
+      documents: (docs || []) as PODocumentRecord[],
+    };
+  }
+
+  const store = await readLocalStore();
+  const po = store.po_requests.find((p) => p.po_number === clean);
+  if (!po) return null;
+  return {
+    ...po,
+    documents: store.po_documents.filter((d) => d.po_request_id === po.id),
+  };
+}
+
+export interface UpsertPOInput {
+  po_number: string;
+  vendor: string;
+  ref_no: string;
+  cusdec_no: string;
+  cusdec_close_on: string;
+  vehicle_no: string;
+  container_no: string;
+  vehicle_size: string;
+  seal_no: string;
+  mail_provider: MailProvider;
+  gmail_message_id: string | null;
+  gmail_thread_id: string | null;
+  rfc_message_id: string | null;
+  email_subject: string;
+  from_email: string;
+  to_emails: string[];
+  cc_emails: string[];
+  email_received_at: string;
+  is_reminder?: boolean;
+}
+
+export async function upsertPORequestFromEmail(input: UpsertPOInput): Promise<{
+  record: PORequestRecord;
+  action: "inserted" | "updated_reminder" | "skipped";
+}> {
+  const existing = await getPORequestByNumber(input.po_number);
+  const now = new Date().toISOString();
+
+  if (existing) {
+    const isNewerEmail =
+      new Date(input.email_received_at).getTime() >
+      new Date(existing.email_received_at).getTime();
+
+    const sameMessage =
+      (input.gmail_message_id && input.gmail_message_id === existing.gmail_message_id) ||
+      (input.rfc_message_id && input.rfc_message_id === existing.rfc_message_id);
+
+    if (sameMessage || (!isNewerEmail && !input.is_reminder)) {
+      return { record: existing, action: "skipped" };
+    }
+
+    const reminderBump =
+      input.is_reminder || isNewerEmail ? existing.reminder_count + 1 : existing.reminder_count;
+    const patch = {
+      mail_provider: input.mail_provider,
+      gmail_message_id: input.gmail_message_id || existing.gmail_message_id,
+      gmail_thread_id: input.gmail_thread_id || existing.gmail_thread_id,
+      rfc_message_id: input.rfc_message_id || existing.rfc_message_id,
+      email_subject: input.email_subject || existing.email_subject,
+      from_email: input.from_email || existing.from_email,
+      to_emails: input.to_emails.length ? input.to_emails : existing.to_emails,
+      cc_emails: input.cc_emails.length ? input.cc_emails : existing.cc_emails,
+      email_received_at: isNewerEmail ? input.email_received_at : existing.email_received_at,
+      reminder_count: reminderBump,
+      updated_at: now,
+    };
+
+    const pg = getPgPool();
+    if (pg) {
+      const res = await pg.query(
+        `UPDATE po_requests SET mail_provider=$1, gmail_message_id=$2, gmail_thread_id=$3, rfc_message_id=$4,
+         email_subject=$5, from_email=$6, to_emails=$7::jsonb, cc_emails=$8::jsonb, email_received_at=$9,
+         reminder_count=$10, updated_at=$11 WHERE id=$12 RETURNING *`,
+        [
+          patch.mail_provider,
+          patch.gmail_message_id,
+          patch.gmail_thread_id,
+          patch.rfc_message_id,
+          patch.email_subject,
+          patch.from_email,
+          JSON.stringify(patch.to_emails),
+          JSON.stringify(patch.cc_emails),
+          patch.email_received_at,
+          patch.reminder_count,
+          patch.updated_at,
+          existing.id,
+        ]
+      );
+      return { record: mapPgPoRow(res.rows[0]), action: "updated_reminder" };
+    }
+
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const { data, error } = await supabase
+        .from("po_requests")
+        .update(patch)
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+      if (error) throw new Error(error.message);
+      return { record: data as PORequestRecord, action: "updated_reminder" };
+    }
+
+    const updated = await mutateLocalStore((store) => {
+      const idx = store.po_requests.findIndex((p) => p.id === existing.id);
+      store.po_requests[idx] = { ...store.po_requests[idx], ...patch };
+      return store.po_requests[idx];
+    });
+    return { record: updated, action: "updated_reminder" };
+  }
+
+  const record: PORequestRecord = {
+    id: crypto.randomUUID(),
+    po_number: input.po_number.trim(),
+    vendor: input.vendor || "CHITHILA TRANSPORT",
+    ref_no: input.ref_no || "",
+    cusdec_no: input.cusdec_no || "",
+    cusdec_close_on: input.cusdec_close_on || "",
+    vehicle_no: input.vehicle_no || "",
+    container_no: input.container_no || "",
+    vehicle_size: input.vehicle_size || "",
+    seal_no: input.seal_no || "",
+    mail_provider: input.mail_provider,
+    gmail_message_id: input.gmail_message_id,
+    gmail_thread_id: input.gmail_thread_id,
+    rfc_message_id: input.rfc_message_id,
+    email_subject: input.email_subject,
+    from_email: input.from_email,
+    to_emails: input.to_emails,
+    cc_emails: input.cc_emails,
+    email_received_at: input.email_received_at,
+    reminder_count: input.is_reminder ? 1 : 0,
+    status: "PENDING",
+    zip_url: null,
+    zip_filename: null,
+    submitted_at: null,
+    submitted_by: null,
+    notes: null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO po_requests (id, po_number, vendor, ref_no, cusdec_no, cusdec_close_on, vehicle_no, container_no,
+        vehicle_size, seal_no, mail_provider, gmail_message_id, gmail_thread_id, rfc_message_id, email_subject,
+        from_email, to_emails, cc_emails, email_received_at, reminder_count, status, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23)
+       RETURNING *`,
+      [
+        record.id,
+        record.po_number,
+        record.vendor,
+        record.ref_no,
+        record.cusdec_no,
+        record.cusdec_close_on,
+        record.vehicle_no,
+        record.container_no,
+        record.vehicle_size,
+        record.seal_no,
+        record.mail_provider,
+        record.gmail_message_id,
+        record.gmail_thread_id,
+        record.rfc_message_id,
+        record.email_subject,
+        record.from_email,
+        JSON.stringify(record.to_emails),
+        JSON.stringify(record.cc_emails),
+        record.email_received_at,
+        record.reminder_count,
+        record.status,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
+    return { record: mapPgPoRow(res.rows[0]), action: "inserted" };
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase.from("po_requests").insert(record).select("*").single();
+    if (error) throw new Error(error.message);
+    return { record: data as PORequestRecord, action: "inserted" };
+  }
+
+  await mutateLocalStore((store) => {
+    store.po_requests.push(record);
+  });
+  return { record, action: "inserted" };
+}
+
+export async function addPODocument(input: {
+  po_request_id: string;
+  doc_type: DocType;
+  custom_label?: string | null;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  storage_path: string;
+  file_url: string;
+  source: "DRIVER_PORTAL" | "ADMIN_PORTAL" | "WHATSAPP";
+  uploaded_by_id?: string | null;
+  uploaded_by_name: string;
+  notes?: string;
+}): Promise<PODocumentRecord> {
+  const now = new Date().toISOString();
+  const doc: PODocumentRecord = {
+    id: crypto.randomUUID(),
+    po_request_id: input.po_request_id,
+    doc_type: input.doc_type,
+    custom_label: input.custom_label || null,
+    file_name: input.file_name,
+    mime_type: input.mime_type,
+    file_size: input.file_size,
+    storage_path: input.storage_path,
+    file_url: input.file_url,
+    source: input.source,
+    uploaded_by_id: input.uploaded_by_id || null,
+    uploaded_by_name: input.uploaded_by_name,
+    created_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO po_documents (id, po_request_id, doc_type, custom_label, file_name, mime_type, file_size,
+        storage_path, file_url, source, uploaded_by_id, uploaded_by_name, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [
+        doc.id,
+        doc.po_request_id,
+        doc.doc_type,
+        doc.custom_label,
+        doc.file_name,
+        doc.mime_type,
+        doc.file_size,
+        doc.storage_path,
+        doc.file_url,
+        doc.source,
+        doc.uploaded_by_id,
+        doc.uploaded_by_name,
+        doc.created_at,
+      ]
+    );
+
+    await pg.query(
+      `UPDATE po_requests
+       SET status = CASE WHEN status = 'PENDING' THEN 'DOCS_STAGED' ELSE status END,
+           notes = COALESCE(NULLIF($1, ''), notes),
+           updated_at = $2
+       WHERE id = $3`,
+      [input.notes?.trim() || "", now, input.po_request_id]
+    );
+    return res.rows[0] as PODocumentRecord;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase.from("po_documents").insert(doc).select("*").single();
+    if (error) throw new Error(error.message);
+
+    const { data: currentPo } = await supabase
+      .from("po_requests")
+      .select("status, notes")
+      .eq("id", input.po_request_id)
+      .single();
+
+    if (currentPo && currentPo.status === "PENDING") {
+      await supabase
+        .from("po_requests")
+        .update({
+          status: "DOCS_STAGED",
+          notes: input.notes?.trim() || currentPo.notes,
+          updated_at: now,
+        })
+        .eq("id", input.po_request_id);
+    } else if (input.notes?.trim()) {
+      await supabase
+        .from("po_requests")
+        .update({ notes: input.notes.trim(), updated_at: now })
+        .eq("id", input.po_request_id);
+    }
+
+    return data as PODocumentRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    store.po_documents.push(doc);
+    const idx = store.po_requests.findIndex((p) => p.id === input.po_request_id);
+    if (idx >= 0) {
+      if (store.po_requests[idx].status === "PENDING") {
+        store.po_requests[idx].status = "DOCS_STAGED";
+      }
+      if (input.notes?.trim()) {
+        store.po_requests[idx].notes = input.notes.trim();
+      }
+      store.po_requests[idx].updated_at = now;
+    }
+    return doc;
+  });
+}
+
+export async function removePODocument(docId: string): Promise<PODocumentRecord | null> {
+  const pg = getPgPool();
+  if (pg) {
+    const existing = await pg.query("SELECT * FROM po_documents WHERE id=$1 LIMIT 1", [docId]);
+    if (!existing.rows[0]) return null;
+    const doc = existing.rows[0] as PODocumentRecord;
+    await pg.query("DELETE FROM po_documents WHERE id=$1", [docId]);
+    const countRes = await pg.query(
+      "SELECT COUNT(*)::int AS cnt FROM po_documents WHERE po_request_id=$1",
+      [doc.po_request_id]
+    );
+    if ((countRes.rows[0]?.cnt || 0) === 0) {
+      await pg.query(
+        "UPDATE po_requests SET status='PENDING', updated_at=$1 WHERE id=$2 AND status='DOCS_STAGED'",
+        [new Date().toISOString(), doc.po_request_id]
+      );
+    }
+    return doc;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data: doc } = await supabase
+      .from("po_documents")
+      .select("*")
+      .eq("id", docId)
+      .maybeSingle();
+    if (!doc) return null;
+    await supabase.from("po_documents").delete().eq("id", docId);
+
+    const { count } = await supabase
+      .from("po_documents")
+      .select("*", { count: "exact", head: true })
+      .eq("po_request_id", doc.po_request_id);
+
+    if ((count || 0) === 0) {
+      await supabase
+        .from("po_requests")
+        .update({ status: "PENDING", updated_at: new Date().toISOString() })
+        .eq("id", doc.po_request_id)
+        .eq("status", "DOCS_STAGED");
+    }
+    return doc as PODocumentRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.po_documents.findIndex((d) => d.id === docId);
+    if (idx === -1) return null;
+    const [removed] = store.po_documents.splice(idx, 1);
+    const remaining = store.po_documents.filter(
+      (d) => d.po_request_id === removed.po_request_id
+    );
+    if (remaining.length === 0) {
+      const poIdx = store.po_requests.findIndex((p) => p.id === removed.po_request_id);
+      if (poIdx >= 0 && store.po_requests[poIdx].status === "DOCS_STAGED") {
+        store.po_requests[poIdx].status = "PENDING";
+        store.po_requests[poIdx].updated_at = new Date().toISOString();
+      }
+    }
+    return removed;
+  });
+}
+
+export async function updatePOStatus(
+  poId: string,
+  patch: {
+    status: POStatus;
+    zip_url?: string | null;
+    zip_filename?: string | null;
+    submitted_at?: string | null;
+    submitted_by?: string | null;
+    notes?: string | null;
+  }
+): Promise<PORequestRecord | null> {
+  const now = new Date().toISOString();
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `UPDATE po_requests SET status=$1, zip_url=COALESCE($2, zip_url), zip_filename=COALESCE($3, zip_filename),
+       submitted_at=COALESCE($4, submitted_at), submitted_by=COALESCE($5, submitted_by), notes=COALESCE($6, notes),
+       updated_at=$7 WHERE id=$8 RETURNING *`,
+      [
+        patch.status,
+        patch.zip_url ?? null,
+        patch.zip_filename ?? null,
+        patch.submitted_at ?? null,
+        patch.submitted_by ?? null,
+        patch.notes ?? null,
+        now,
+        poId,
+      ]
+    );
+    return res.rows[0] ? mapPgPoRow(res.rows[0]) : null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("po_requests")
+      .update({ ...patch, updated_at: now })
+      .eq("id", poId)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as PORequestRecord | null) || null;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.po_requests.findIndex((p) => p.id === poId);
+    if (idx === -1) return null;
+    store.po_requests[idx] = {
+      ...store.po_requests[idx],
+      ...patch,
+      updated_at: now,
+    };
+    return store.po_requests[idx];
+  });
+}
+
+// ============================================================================
+// COMPANY SETTINGS
+// ============================================================================
+
+export async function getCompanySettings(): Promise<CompanySettings> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("SELECT * FROM company_settings WHERE id='default' LIMIT 1");
+    if (res.rows[0]) return res.rows[0] as CompanySettings;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase
+      .from("company_settings")
+      .select("*")
+      .eq("id", "default")
+      .maybeSingle();
+    if (data) return data as CompanySettings;
+  }
+
+  const store = await readLocalStore();
+  return store.company_settings;
+}
+
+export async function updateCompanySettings(
+  patch: Partial<Omit<CompanySettings, "id" | "updated_at">>
+): Promise<CompanySettings> {
+  const now = new Date().toISOString();
+  const current = await getCompanySettings();
+  const merged = { ...current, ...patch, id: "default", updated_at: now };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO company_settings (id, company_name, signatory_name, signatory_title, phone_primary, phone_secondary,
+        company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
+        ai_enabled, openrouter_model, updated_at)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       ON CONFLICT (id) DO UPDATE SET
+         company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
+         phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
+         titan_email=EXCLUDED.titan_email, website_url=EXCLUDED.website_url, office_address=EXCLUDED.office_address,
+         logo_url=EXCLUDED.logo_url, accent_color=EXCLUDED.accent_color, include_doc_list_in_email=EXCLUDED.include_doc_list_in_email,
+         ai_enabled=EXCLUDED.ai_enabled, openrouter_model=EXCLUDED.openrouter_model, updated_at=EXCLUDED.updated_at
+       RETURNING *`,
+      [
+        merged.company_name,
+        merged.signatory_name,
+        merged.signatory_title,
+        merged.phone_primary,
+        merged.phone_secondary,
+        merged.company_email,
+        merged.titan_email,
+        merged.website_url,
+        merged.office_address,
+        merged.logo_url,
+        merged.accent_color,
+        merged.include_doc_list_in_email,
+        merged.ai_enabled,
+        merged.openrouter_model,
+        merged.updated_at,
+      ]
+    );
+    return res.rows[0] as CompanySettings;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("company_settings")
+      .upsert(merged, { onConflict: "id" })
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as CompanySettings;
+  }
+
+  return mutateLocalStore((store) => {
+    store.company_settings = merged;
+    return store.company_settings;
+  });
+}
+
+// ============================================================================
+// LOGS (SUBMISSION & WHATSAPP)
+// ============================================================================
+
+export async function addSubmissionLog(
+  input: Omit<SubmissionLogRecord, "id" | "created_at">
+): Promise<SubmissionLogRecord> {
+  const record: SubmissionLogRecord = {
+    ...input,
+    id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO submission_logs (id, po_request_id, po_number, mail_provider, zip_filename, file_count, file_names,
+        to_recipients, cc_recipients, sent_message_id, status, error_message, created_by, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14) RETURNING *`,
+      [
+        record.id,
+        record.po_request_id,
+        record.po_number,
+        record.mail_provider,
+        record.zip_filename,
+        record.file_count,
+        JSON.stringify(record.file_names),
+        JSON.stringify(record.to_recipients),
+        JSON.stringify(record.cc_recipients),
+        record.sent_message_id,
+        record.status,
+        record.error_message,
+        record.created_by,
+        record.created_at,
+      ]
+    );
+    return res.rows[0] as SubmissionLogRecord;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("submission_logs")
+      .insert(record)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as SubmissionLogRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    store.submission_logs.unshift(record);
+    return record;
+  });
+}
+
+export async function listSubmissionLogs(limit = 50): Promise<SubmissionLogRecord[]> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("SELECT * FROM submission_logs ORDER BY created_at DESC LIMIT $1", [
+      limit,
+    ]);
+    return res.rows as SubmissionLogRecord[];
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase
+      .from("submission_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    return (data || []) as SubmissionLogRecord[];
+  }
+
+  const store = await readLocalStore();
+  return store.submission_logs.slice(0, limit);
+}
+
+export async function addWhatsAppLog(
+  input: Omit<WhatsAppMessageLog, "id" | "created_at">
+): Promise<WhatsAppMessageLog> {
+  const record: WhatsAppMessageLog = {
+    ...input,
+    id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO whatsapp_messages (id, sender_phone, sender_name, message_text, media_count, matched_po_id,
+        matched_po_number, ai_confidence, ai_summary, status, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [
+        record.id,
+        record.sender_phone,
+        record.sender_name,
+        record.message_text,
+        record.media_count,
+        record.matched_po_id,
+        record.matched_po_number,
+        record.ai_confidence,
+        record.ai_summary,
+        record.status,
+        record.created_at,
+      ]
+    );
+    return res.rows[0] as WhatsAppMessageLog;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("whatsapp_messages")
+      .insert(record)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as WhatsAppMessageLog;
+  }
+
+  return mutateLocalStore((store) => {
+    store.whatsapp_messages.unshift(record);
+    return record;
+  });
+}
+
+export async function listWhatsAppLogs(limit = 30): Promise<WhatsAppMessageLog[]> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      "SELECT * FROM whatsapp_messages ORDER BY created_at DESC LIMIT $1",
+      [limit]
+    );
+    return res.rows as WhatsAppMessageLog[];
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase
+      .from("whatsapp_messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    return (data || []) as WhatsAppMessageLog[];
+  }
+
+  const store = await readLocalStore();
+  return store.whatsapp_messages.slice(0, limit);
+}
+
+// ============================================================================
+// DRIVER DAILY UPLOADS (By Trip Date + Driver + Lorry)
+// ============================================================================
+
+export async function listDriverDailyUploads(params?: {
+  month?: string; // YYYY-MM
+  driverId?: string;
+  status?: "UNMATCHED" | "MATCHED" | "SUBMITTED" | "ALL";
+}): Promise<DriverDailyUploadRecord[]> {
+  let rows: DriverDailyUploadRecord[] = [];
+  const pg = getPgPool();
+
+  if (pg) {
+    const res = await pg.query(
+      "SELECT * FROM driver_daily_uploads ORDER BY trip_date DESC, created_at DESC"
+    );
+    rows = res.rows as DriverDailyUploadRecord[];
+  } else {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const { data, error } = await supabase
+        .from("driver_daily_uploads")
+        .select("*")
+        .order("trip_date", { ascending: false })
+        .order("created_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      rows = (data || []) as DriverDailyUploadRecord[];
+    } else {
+      const store = await readLocalStore();
+      rows = [...store.driver_daily_uploads].sort((a, b) => {
+        if (b.trip_date !== a.trip_date) return b.trip_date.localeCompare(a.trip_date);
+        return b.created_at.localeCompare(a.created_at);
+      });
+    }
+  }
+
+  if (params?.month?.trim()) {
+    rows = rows.filter((r) => r.trip_date.startsWith(params.month!.trim()));
+  }
+  if (params?.driverId?.trim()) {
+    rows = rows.filter((r) => r.driver_id === params.driverId);
+  }
+  if (params?.status && params.status !== "ALL") {
+    rows = rows.filter((r) => r.status === params.status);
+  }
+
+  return rows;
+}
+
+export async function createDriverDailyUpload(input: {
+  trip_date: string;
+  driver_id: string | null;
+  driver_name: string;
+  vehicle_no: string;
+  doc_type: DocType;
+  custom_label?: string | null;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  storage_path: string;
+  file_url: string;
+  notes?: string | null;
+}): Promise<DriverDailyUploadRecord> {
+  const now = new Date().toISOString();
+  const record: DriverDailyUploadRecord = {
+    id: crypto.randomUUID(),
+    trip_date: input.trip_date,
+    driver_id: input.driver_id,
+    driver_name: input.driver_name,
+    vehicle_no: input.vehicle_no.trim().toUpperCase(),
+    doc_type: input.doc_type,
+    custom_label: input.custom_label || null,
+    file_name: input.file_name,
+    mime_type: input.mime_type,
+    file_size: input.file_size,
+    storage_path: input.storage_path,
+    file_url: input.file_url,
+    notes: input.notes?.trim() || null,
+    matched_po_id: null,
+    matched_po_number: null,
+    match_reason: null,
+    status: "UNMATCHED",
+    created_at: now,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO driver_daily_uploads (id, trip_date, driver_id, driver_name, vehicle_no, doc_type, custom_label,
+        file_name, mime_type, file_size, storage_path, file_url, notes, status, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+      [
+        record.id,
+        record.trip_date,
+        record.driver_id,
+        record.driver_name,
+        record.vehicle_no,
+        record.doc_type,
+        record.custom_label,
+        record.file_name,
+        record.mime_type,
+        record.file_size,
+        record.storage_path,
+        record.file_url,
+        record.notes,
+        record.status,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
+    return res.rows[0] as DriverDailyUploadRecord;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("driver_daily_uploads")
+      .insert(record)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as DriverDailyUploadRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    store.driver_daily_uploads.unshift(record);
+    return record;
+  });
+}
+
+export async function markDriverDailyUploadMatched(
+  uploadId: string,
+  patch: {
+    matched_po_id: string;
+    matched_po_number: string;
+    match_reason: string;
+    status?: "MATCHED" | "SUBMITTED";
+  }
+): Promise<DriverDailyUploadRecord | null> {
+  const now = new Date().toISOString();
+  const status = patch.status || "MATCHED";
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `UPDATE driver_daily_uploads SET matched_po_id=$1, matched_po_number=$2, match_reason=$3, status=$4, updated_at=$5
+       WHERE id=$6 RETURNING *`,
+      [patch.matched_po_id, patch.matched_po_number, patch.match_reason, status, now, uploadId]
+    );
+    return (res.rows[0] as DriverDailyUploadRecord) || null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("driver_daily_uploads")
+      .update({
+        matched_po_id: patch.matched_po_id,
+        matched_po_number: patch.matched_po_number,
+        match_reason: patch.match_reason,
+        status,
+        updated_at: now,
+      })
+      .eq("id", uploadId)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as DriverDailyUploadRecord | null) || null;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.driver_daily_uploads.findIndex((u) => u.id === uploadId);
+    if (idx === -1) return null;
+    store.driver_daily_uploads[idx] = {
+      ...store.driver_daily_uploads[idx],
+      matched_po_id: patch.matched_po_id,
+      matched_po_number: patch.matched_po_number,
+      match_reason: patch.match_reason,
+      status,
+      updated_at: now,
+    };
+    return store.driver_daily_uploads[idx];
+  });
+}
+
+export async function deleteDriverDailyUpload(
+  id: string
+): Promise<DriverDailyUploadRecord | null> {
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("DELETE FROM driver_daily_uploads WHERE id=$1 RETURNING *", [id]);
+    return (res.rows[0] as DriverDailyUploadRecord) || null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase
+      .from("driver_daily_uploads")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (!data) return null;
+    await supabase.from("driver_daily_uploads").delete().eq("id", id);
+    return data as DriverDailyUploadRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.driver_daily_uploads.findIndex((u) => u.id === id);
+    if (idx === -1) return null;
+    const [removed] = store.driver_daily_uploads.splice(idx, 1);
+    return removed;
+  });
+}
