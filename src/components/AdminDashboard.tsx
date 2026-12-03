@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Archive,
   Bot,
   Calendar,
   Camera,
@@ -22,6 +23,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { getDocTypeLabel, type PORequestRecord, type PublicPortalUser } from "@/lib/types";
 import { DriversPanel } from "./DriversPanel";
+import { ImportPastZipsModal } from "./ImportPastZipsModal";
 import { InstallAppButton } from "./InstallAppButton";
 import { MonthlySheetPanel } from "./MonthlySheetPanel";
 import { StatusBadge } from "./StatusBadge";
@@ -47,6 +49,7 @@ export function AdminDashboard({
   const [seeding, setSeeding] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [selectedPo, setSelectedPo] = useState<PORequestRecord | null>(null);
+  const [showImportZips, setShowImportZips] = useState(false);
 
   const fetchPOs = useCallback(async () => {
     setLoading(true);
@@ -353,6 +356,14 @@ export function AdminDashboard({
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Submitted History ({submittedList.length})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowImportZips(true)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  Import Past ZIPs
+                </button>
               </div>
 
               <div className="relative w-full md:w-96">
@@ -489,6 +500,16 @@ export function AdminDashboard({
           po={selectedPo}
           onClose={() => setSelectedPo(null)}
           onUpdated={fetchPOs}
+        />
+      )}
+
+      {showImportZips && (
+        <ImportPastZipsModal
+          onClose={() => setShowImportZips(false)}
+          onImported={async () => {
+            await fetchPOs();
+            setPoTab("SUBMITTED");
+          }}
         />
       )}
     </div>
