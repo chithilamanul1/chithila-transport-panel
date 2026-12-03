@@ -83,6 +83,14 @@ export function SettingsView({
             >
               <ArrowLeft className="w-4 h-4" />
             </Link>
+            <div className="w-10 h-10 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/images/chithila-logo.png"
+                alt="Chithila Transport"
+                className="w-full h-full object-contain"
+              />
+            </div>
             <div>
               <h1 className="text-lg font-bold">
                 Settings, Email Signature &amp; Connections
@@ -186,11 +194,13 @@ export function SettingsView({
               <div className="flex justify-between">
                 <span>Database / Storage:</span>
                 <strong className="text-slate-900">
-                  {integrations.postgresConfigured
-                    ? "Dokploy PostgreSQL"
-                    : integrations.supabaseConfigured
-                      ? "Supabase Cloud"
-                      : "Local Volume"}
+                  {integrations.mongoConfigured
+                    ? "Dokploy MongoDB"
+                    : integrations.postgresConfigured
+                      ? "Dokploy PostgreSQL"
+                      : integrations.supabaseConfigured
+                        ? "Supabase Cloud"
+                        : "Local Volume"}
                 </strong>
               </div>
               <div className="flex justify-between">

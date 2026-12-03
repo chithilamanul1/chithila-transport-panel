@@ -36,6 +36,8 @@ services:
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PIN=${ADMIN_PIN:-2580}
       - CRON_SECRET=${CRON_SECRET}
+      - MONGODB_URI=${MONGODB_URI:-}
+      - MONGODB_DB=${MONGODB_DB:-chithila_po}
       - DATABASE_URL=${DATABASE_URL:-postgresql://chithila:chithila_strong_pass_2026@postgres:5432/chithila_po}
       - NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL:-}
       - NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}

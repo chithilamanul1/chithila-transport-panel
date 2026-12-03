@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getMongoDb } from "./mongo";
 import { getPgPool } from "./pg";
 import { getSupabaseAdmin } from "./supabase";
 import type {
@@ -144,6 +145,15 @@ function mapPgPoRow(row: Record<string, unknown>, docs: PODocumentRecord[] = [])
 // ============================================================================
 
 export async function listUsers(role?: UserRole): Promise<PortalUser[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<PortalUser>("users")
+      .find(role ? { role } : {}, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .toArray();
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = role
@@ -169,6 +179,15 @@ export async function listUsers(role?: UserRole): Promise<PortalUser[]> {
 
 export async function findUserByUsername(username: string): Promise<PortalUser | null> {
   const clean = username.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return (
+      (await mongo
+        .collection<PortalUser>("users")
+        .findOne({ username: clean }, { projection: { _id: 0 } })) || null
+    );
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("SELECT * FROM users WHERE LOWER(username) = $1 LIMIT 1", [clean]);
@@ -190,6 +209,15 @@ export async function findUserByUsername(username: string): Promise<PortalUser |
 }
 
 export async function findUserById(id: string): Promise<PortalUser | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return (
+      (await mongo
+        .collection<PortalUser>("users")
+        .findOne({ id }, { projection: { _id: 0 } })) || null
+    );
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("SELECT * FROM users WHERE id = $1 LIMIT 1", [id]);
@@ -226,6 +254,18 @@ export async function createDriverAccount(input: {
     created_at: now,
     updated_at: now,
   };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const exists = await mongo
+      .collection<PortalUser>("users")
+      .findOne({ username: record.username });
+    if (exists) {
+      throw new Error(`Driver username "${record.username}" already exists.`);
+    }
+    await mongo.collection<PortalUser>("users").insertOne({ ...record });
+    return record;
+  }
 
   const pg = getPgPool();
   if (pg) {
@@ -290,6 +330,16 @@ export async function updateDriverAccount(
     updated_at: now,
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<PortalUser>("users").updateOne({ id }, { $set: updatedFields });
+    return (
+      (await mongo
+        .collection<PortalUser>("users")
+        .findOne({ id }, { projection: { _id: 0 } })) || null
+    );
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query(
@@ -329,6 +379,12 @@ export async function updateDriverAccount(
 }
 
 export async function deleteDriverAccount(id: string): Promise<boolean> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const res = await mongo.collection("users").deleteOne({ id, role: "DRIVER" });
+    return res.deletedCount > 0;
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("DELETE FROM users WHERE id=$1 AND role='DRIVER'", [id]);
@@ -354,6 +410,18 @@ export async function deleteDriverAccount(id: string): Promise<boolean> {
 // ============================================================================
 
 export async function getLatestGmailToken(): Promise<GmailTokenRecord | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return (
+      (await mongo
+        .collection<GmailTokenRecord>("gmail_tokens")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ updated_at: -1 })
+        .limit(1)
+        .next()) || null
+    );
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("SELECT * FROM gmail_tokens ORDER BY updated_at DESC LIMIT 1");
@@ -386,6 +454,28 @@ export async function upsertGmailToken(token: {
   expiry_date?: number | null;
 }): Promise<GmailTokenRecord> {
   const now = new Date().toISOString();
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const existing = await mongo
+      .collection<GmailTokenRecord>("gmail_tokens")
+      .findOne({ email: token.email }, { projection: { _id: 0 } });
+    const record: GmailTokenRecord = {
+      id: existing?.id || crypto.randomUUID(),
+      email: token.email,
+      access_token: token.access_token,
+      refresh_token: token.refresh_token || existing?.refresh_token || "",
+      scope: token.scope ?? null,
+      token_type: token.token_type || "Bearer",
+      expiry_date: token.expiry_date ?? null,
+      created_at: existing?.created_at || now,
+      updated_at: now,
+    };
+    await mongo
+      .collection<GmailTokenRecord>("gmail_tokens")
+      .updateOne({ email: token.email }, { $set: record }, { upsert: true });
+    return record;
+  }
 
   const pg = getPgPool();
   if (pg) {
@@ -466,61 +556,84 @@ export async function listPORequests(params?: {
   vehicle?: string;
 }): Promise<PORequestRecord[]> {
   let items: PORequestRecord[] = [];
-  const pg = getPgPool();
+  const mongo = await getMongoDb();
 
-  if (pg) {
-    const [posRes, docsRes] = await Promise.all([
-      pg.query(
-        "SELECT * FROM po_requests ORDER BY reminder_count DESC, email_received_at DESC"
-      ),
-      pg.query("SELECT * FROM po_documents ORDER BY created_at ASC"),
+  if (mongo) {
+    const [pos, docs] = await Promise.all([
+      mongo
+        .collection<PORequestRecord>("po_requests")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ reminder_count: -1, email_received_at: -1 })
+        .toArray(),
+      mongo
+        .collection<PODocumentRecord>("po_documents")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ created_at: 1 })
+        .toArray(),
     ]);
     const docsByPo = new Map<string, PODocumentRecord[]>();
-    for (const d of docsRes.rows as PODocumentRecord[]) {
+    for (const d of docs) {
       const list = docsByPo.get(d.po_request_id) || [];
       list.push(d);
       docsByPo.set(d.po_request_id, list);
     }
-    items = posRes.rows.map((r) => mapPgPoRow(r, docsByPo.get(String(r.id)) || []));
+    items = pos.map((po) => ({ ...po, documents: docsByPo.get(po.id) || [] }));
   } else {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      const { data: pos, error } = await supabase
-        .from("po_requests")
-        .select("*")
-        .order("reminder_count", { ascending: false })
-        .order("email_received_at", { ascending: false });
-      if (error) throw new Error(error.message);
-
-      const { data: docs } = await supabase
-        .from("po_documents")
-        .select("*")
-        .order("created_at", { ascending: true });
-
+    const pg = getPgPool();
+    if (pg) {
+      const [posRes, docsRes] = await Promise.all([
+        pg.query(
+          "SELECT * FROM po_requests ORDER BY reminder_count DESC, email_received_at DESC"
+        ),
+        pg.query("SELECT * FROM po_documents ORDER BY created_at ASC"),
+      ]);
       const docsByPo = new Map<string, PODocumentRecord[]>();
-      for (const doc of (docs || []) as PODocumentRecord[]) {
-        const list = docsByPo.get(doc.po_request_id) || [];
-        list.push(doc);
-        docsByPo.set(doc.po_request_id, list);
+      for (const d of docsRes.rows as PODocumentRecord[]) {
+        const list = docsByPo.get(d.po_request_id) || [];
+        list.push(d);
+        docsByPo.set(d.po_request_id, list);
       }
-
-      items = ((pos || []) as PORequestRecord[]).map((po) => ({
-        ...po,
-        documents: docsByPo.get(po.id) || [],
-      }));
+      items = posRes.rows.map((r) => mapPgPoRow(r, docsByPo.get(String(r.id)) || []));
     } else {
-      const store = await readLocalStore();
-      items = store.po_requests
-        .map((po) => ({
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const { data: pos, error } = await supabase
+          .from("po_requests")
+          .select("*")
+          .order("reminder_count", { ascending: false })
+          .order("email_received_at", { ascending: false });
+        if (error) throw new Error(error.message);
+
+        const { data: docs } = await supabase
+          .from("po_documents")
+          .select("*")
+          .order("created_at", { ascending: true });
+
+        const docsByPo = new Map<string, PODocumentRecord[]>();
+        for (const doc of (docs || []) as PODocumentRecord[]) {
+          const list = docsByPo.get(doc.po_request_id) || [];
+          list.push(doc);
+          docsByPo.set(doc.po_request_id, list);
+        }
+
+        items = ((pos || []) as PORequestRecord[]).map((po) => ({
           ...po,
-          documents: store.po_documents.filter((d) => d.po_request_id === po.id),
-        }))
-        .sort((a, b) => {
-          if (b.reminder_count !== a.reminder_count) {
-            return b.reminder_count - a.reminder_count;
-          }
-          return b.email_received_at.localeCompare(a.email_received_at);
-        });
+          documents: docsByPo.get(po.id) || [],
+        }));
+      } else {
+        const store = await readLocalStore();
+        items = store.po_requests
+          .map((po) => ({
+            ...po,
+            documents: store.po_documents.filter((d) => d.po_request_id === po.id),
+          }))
+          .sort((a, b) => {
+            if (b.reminder_count !== a.reminder_count) {
+              return b.reminder_count - a.reminder_count;
+            }
+            return b.email_received_at.localeCompare(a.email_received_at);
+          });
+      }
     }
   }
 
@@ -555,6 +668,20 @@ export async function listPORequests(params?: {
 }
 
 export async function getPORequestById(id: string): Promise<PORequestRecord | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const po = await mongo
+      .collection<PORequestRecord>("po_requests")
+      .findOne({ id }, { projection: { _id: 0 } });
+    if (!po) return null;
+    const docs = await mongo
+      .collection<PODocumentRecord>("po_documents")
+      .find({ po_request_id: id }, { projection: { _id: 0 } })
+      .sort({ created_at: 1 })
+      .toArray();
+    return { ...po, documents: docs };
+  }
+
   const pg = getPgPool();
   if (pg) {
     const [poRes, docsRes] = await Promise.all([
@@ -593,6 +720,20 @@ export async function getPORequestById(id: string): Promise<PORequestRecord | nu
 
 export async function getPORequestByNumber(poNumber: string): Promise<PORequestRecord | null> {
   const clean = poNumber.trim();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const po = await mongo
+      .collection<PORequestRecord>("po_requests")
+      .findOne({ po_number: clean }, { projection: { _id: 0 } });
+    if (!po) return null;
+    const docs = await mongo
+      .collection<PODocumentRecord>("po_documents")
+      .find({ po_request_id: po.id }, { projection: { _id: 0 } })
+      .sort({ created_at: 1 })
+      .toArray();
+    return { ...po, documents: docs };
+  }
+
   const pg = getPgPool();
   if (pg) {
     const poRes = await pg.query("SELECT * FROM po_requests WHERE po_number=$1 LIMIT 1", [clean]);
@@ -690,6 +831,15 @@ export async function upsertPORequestFromEmail(input: UpsertPOInput): Promise<{
       updated_at: now,
     };
 
+    const mongo = await getMongoDb();
+    if (mongo) {
+      await mongo
+        .collection<PORequestRecord>("po_requests")
+        .updateOne({ id: existing.id }, { $set: patch });
+      const updated = (await getPORequestById(existing.id))!;
+      return { record: updated, action: "updated_reminder" };
+    }
+
     const pg = getPgPool();
     if (pg) {
       const res = await pg.query(
@@ -764,6 +914,12 @@ export async function upsertPORequestFromEmail(input: UpsertPOInput): Promise<{
     created_at: now,
     updated_at: now,
   };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<PORequestRecord>("po_requests").insertOne({ ...record });
+    return { record, action: "inserted" };
+  }
 
   const pg = getPgPool();
   if (pg) {
@@ -846,6 +1002,23 @@ export async function addPODocument(input: {
     created_at: now,
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<PODocumentRecord>("po_documents").insertOne({ ...doc });
+    const po = await mongo
+      .collection<PORequestRecord>("po_requests")
+      .findOne({ id: input.po_request_id });
+    if (po) {
+      const updatePatch: Partial<PORequestRecord> = { updated_at: now };
+      if (po.status === "PENDING") updatePatch.status = "DOCS_STAGED";
+      if (input.notes?.trim()) updatePatch.notes = input.notes.trim();
+      await mongo
+        .collection<PORequestRecord>("po_requests")
+        .updateOne({ id: input.po_request_id }, { $set: updatePatch });
+    }
+    return doc;
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query(
@@ -927,6 +1100,27 @@ export async function addPODocument(input: {
 }
 
 export async function removePODocument(docId: string): Promise<PODocumentRecord | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<PODocumentRecord>("po_documents")
+      .findOne({ id: docId }, { projection: { _id: 0 } });
+    if (!doc) return null;
+    await mongo.collection("po_documents").deleteOne({ id: docId });
+    const count = await mongo
+      .collection("po_documents")
+      .countDocuments({ po_request_id: doc.po_request_id });
+    if (count === 0) {
+      await mongo
+        .collection("po_requests")
+        .updateOne(
+          { id: doc.po_request_id, status: "DOCS_STAGED" },
+          { $set: { status: "PENDING", updated_at: new Date().toISOString() } }
+        );
+    }
+    return doc;
+  }
+
   const pg = getPgPool();
   if (pg) {
     const existing = await pg.query("SELECT * FROM po_documents WHERE id=$1 LIMIT 1", [docId]);
@@ -1002,6 +1196,14 @@ export async function updatePOStatus(
 ): Promise<PORequestRecord | null> {
   const now = new Date().toISOString();
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("po_requests")
+      .updateOne({ id: poId }, { $set: { ...patch, updated_at: now } });
+    return getPORequestById(poId);
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query(
@@ -1051,6 +1253,15 @@ export async function updatePOStatus(
 // ============================================================================
 
 export async function getCompanySettings(): Promise<CompanySettings> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<CompanySettings>("company_settings")
+      .findOne({ id: "default" }, { projection: { _id: 0 } });
+    if (doc) return { ...DEFAULT_SETTINGS, ...doc };
+    return { ...DEFAULT_SETTINGS };
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("SELECT * FROM company_settings WHERE id='default' LIMIT 1");
@@ -1077,6 +1288,14 @@ export async function updateCompanySettings(
   const now = new Date().toISOString();
   const current = await getCompanySettings();
   const merged = { ...current, ...patch, id: "default", updated_at: now };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection<CompanySettings>("company_settings")
+      .updateOne({ id: "default" }, { $set: merged }, { upsert: true });
+    return merged;
+  }
 
   const pg = getPgPool();
   if (pg) {
@@ -1143,6 +1362,12 @@ export async function addSubmissionLog(
     created_at: new Date().toISOString(),
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<SubmissionLogRecord>("submission_logs").insertOne({ ...record });
+    return record;
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query(
@@ -1187,6 +1412,16 @@ export async function addSubmissionLog(
 }
 
 export async function listSubmissionLogs(limit = 50): Promise<SubmissionLogRecord[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<SubmissionLogRecord>("submission_logs")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .limit(limit)
+      .toArray();
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("SELECT * FROM submission_logs ORDER BY created_at DESC LIMIT $1", [
@@ -1217,6 +1452,12 @@ export async function addWhatsAppLog(
     id: crypto.randomUUID(),
     created_at: new Date().toISOString(),
   };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<WhatsAppMessageLog>("whatsapp_messages").insertOne({ ...record });
+    return record;
+  }
 
   const pg = getPgPool();
   if (pg) {
@@ -1259,6 +1500,16 @@ export async function addWhatsAppLog(
 }
 
 export async function listWhatsAppLogs(limit = 30): Promise<WhatsAppMessageLog[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<WhatsAppMessageLog>("whatsapp_messages")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .limit(limit)
+      .toArray();
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query(
@@ -1292,29 +1543,38 @@ export async function listDriverDailyUploads(params?: {
   status?: "UNMATCHED" | "MATCHED" | "SUBMITTED" | "ALL";
 }): Promise<DriverDailyUploadRecord[]> {
   let rows: DriverDailyUploadRecord[] = [];
-  const pg = getPgPool();
+  const mongo = await getMongoDb();
 
-  if (pg) {
-    const res = await pg.query(
-      "SELECT * FROM driver_daily_uploads ORDER BY trip_date DESC, created_at DESC"
-    );
-    rows = res.rows as DriverDailyUploadRecord[];
+  if (mongo) {
+    rows = await mongo
+      .collection<DriverDailyUploadRecord>("driver_daily_uploads")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ trip_date: -1, created_at: -1 })
+      .toArray();
   } else {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      const { data, error } = await supabase
-        .from("driver_daily_uploads")
-        .select("*")
-        .order("trip_date", { ascending: false })
-        .order("created_at", { ascending: false });
-      if (error) throw new Error(error.message);
-      rows = (data || []) as DriverDailyUploadRecord[];
+    const pg = getPgPool();
+    if (pg) {
+      const res = await pg.query(
+        "SELECT * FROM driver_daily_uploads ORDER BY trip_date DESC, created_at DESC"
+      );
+      rows = res.rows as DriverDailyUploadRecord[];
     } else {
-      const store = await readLocalStore();
-      rows = [...store.driver_daily_uploads].sort((a, b) => {
-        if (b.trip_date !== a.trip_date) return b.trip_date.localeCompare(a.trip_date);
-        return b.created_at.localeCompare(a.created_at);
-      });
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const { data, error } = await supabase
+          .from("driver_daily_uploads")
+          .select("*")
+          .order("trip_date", { ascending: false })
+          .order("created_at", { ascending: false });
+        if (error) throw new Error(error.message);
+        rows = (data || []) as DriverDailyUploadRecord[];
+      } else {
+        const store = await readLocalStore();
+        rows = [...store.driver_daily_uploads].sort((a, b) => {
+          if (b.trip_date !== a.trip_date) return b.trip_date.localeCompare(a.trip_date);
+          return b.created_at.localeCompare(a.created_at);
+        });
+      }
     }
   }
 
@@ -1367,6 +1627,12 @@ export async function createDriverDailyUpload(input: {
     created_at: now,
     updated_at: now,
   };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<DriverDailyUploadRecord>("driver_daily_uploads").insertOne({ ...record });
+    return record;
+  }
 
   const pg = getPgPool();
   if (pg) {
@@ -1425,6 +1691,27 @@ export async function markDriverDailyUploadMatched(
   const now = new Date().toISOString();
   const status = patch.status || "MATCHED";
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("driver_daily_uploads").updateOne(
+      { id: uploadId },
+      {
+        $set: {
+          matched_po_id: patch.matched_po_id,
+          matched_po_number: patch.matched_po_number,
+          match_reason: patch.match_reason,
+          status,
+          updated_at: now,
+        },
+      }
+    );
+    return (
+      (await mongo
+        .collection<DriverDailyUploadRecord>("driver_daily_uploads")
+        .findOne({ id: uploadId }, { projection: { _id: 0 } })) || null
+    );
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query(
@@ -1471,6 +1758,16 @@ export async function markDriverDailyUploadMatched(
 export async function deleteDriverDailyUpload(
   id: string
 ): Promise<DriverDailyUploadRecord | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const existing = await mongo
+      .collection<DriverDailyUploadRecord>("driver_daily_uploads")
+      .findOne({ id }, { projection: { _id: 0 } });
+    if (!existing) return null;
+    await mongo.collection("driver_daily_uploads").deleteOne({ id });
+    return existing;
+  }
+
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("DELETE FROM driver_daily_uploads WHERE id=$1 RETURNING *", [id]);

@@ -11,6 +11,10 @@ export const metadata: Metadata = {
   title: "Chithila Transport PO Portal",
   description:
     "Document collection, driver scanning, ZIP bundling, and Hayleys/Advantis Reply-All automation for Chithila Transport Services.",
+  icons: {
+    icon: "/images/chithila-logo.png",
+    apple: "/images/chithila-logo.png",
+  },
 };
 
 export const viewport: Viewport = {

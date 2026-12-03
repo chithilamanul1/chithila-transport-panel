@@ -9,6 +9,7 @@ import {
   updateCompanySettings,
 } from "@/lib/db";
 import { isGmailOAuthConfigured } from "@/lib/gmail";
+import { isMongoConfigured } from "@/lib/mongo";
 import { isPostgresConfigured } from "@/lib/pg";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { isTitanMailConfigured } from "@/lib/titan";
@@ -47,6 +48,7 @@ export async function GET() {
     settings,
     integrations: {
       demoMode: process.env.DEMO_MODE === "true",
+      mongoConfigured: isMongoConfigured(),
       postgresConfigured: isPostgresConfigured(),
       supabaseConfigured: isSupabaseConfigured(),
       gmailOAuthConfigured: isGmailOAuthConfigured(),

@@ -14,7 +14,6 @@ import {
   Search,
   Settings,
   Sparkles,
-  Truck,
   Upload,
   Users,
 } from "lucide-react";
@@ -132,8 +131,13 @@ export function AdminDashboard({
       <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shrink-0">
-              <Truck className="w-5 h-5" />
+            <div className="w-11 h-11 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/images/chithila-logo.png"
+                alt="Chithila Transport"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
               <div className="flex items-center gap-2">

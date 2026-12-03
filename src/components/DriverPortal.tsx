@@ -11,7 +11,6 @@ import {
   Search,
   Sparkles,
   Trash2,
-  Truck,
   Upload,
   X,
 } from "lucide-react";
@@ -256,8 +255,13 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
       <header className="sticky top-0 z-30 bg-slate-900 text-white shadow-md">
         <div className="max-w-xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shrink-0">
-              <Truck className="w-5 h-5" />
+            <div className="w-11 h-11 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/images/chithila-logo.png"
+                alt="Chithila Transport"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold truncate">{user.full_name}</div>

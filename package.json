@@ -20,6 +20,7 @@
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",
     "mailparser": "^3.7.2",
+    "mongodb": "^7.9.1",
     "next": "16.4.6",
     "nodemailer": "^6.9.16",
     "pdf-lib": "^1.17.1",

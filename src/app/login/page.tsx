@@ -46,8 +46,13 @@ export default function LoginPage() {
       <div className="max-w-md w-full mx-auto">
         {/* Brand */}
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-900/40 mb-3">
-            <Truck className="w-7 h-7" />
+          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-white p-2 shadow-lg shadow-slate-950/40 mb-3 overflow-hidden">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/images/chithila-logo.png"
+              alt="Chithila Transport Logo"
+              className="w-full h-full object-contain"
+            />
           </div>
           <h1 className="text-2xl font-bold text-white tracking-tight">
             Chithila Transport PO Portal
