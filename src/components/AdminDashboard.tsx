@@ -2,13 +2,17 @@
 
 import {
   Archive,
+  Bell,
   Bot,
   Calendar,
   Camera,
   CheckCircle2,
+  Circle,
   Database,
   Download,
+  Eye,
   FileCheck2,
+  Filter,
   LogOut,
   Mail,
   PlusCircle,
@@ -16,13 +20,19 @@ import {
   Search,
   Settings,
   Sparkles,
+  Trash2,
   Upload,
   Users,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getDocTypeLabel, type PORequestRecord, type PublicPortalUser } from "@/lib/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  getPoDocChecklist,
+  type PORequestRecord,
+  type PaymentStatus,
+  type PublicPortalUser,
+} from "@/lib/types";
 import { AddManualPOModal } from "./AddManualPOModal";
 import { DriversPanel } from "./DriversPanel";
 import { ImportPastZipsModal } from "./ImportPastZipsModal";
@@ -31,6 +41,65 @@ import { MonthlySheetPanel } from "./MonthlySheetPanel";
 import { StatusBadge } from "./StatusBadge";
 import { UploadDispatchModal } from "./UploadDispatchModal";
 import { WhatsAppAIModal } from "./WhatsAppAIModal";
+import { ZipPreviewModal } from "./ZipPreviewModal";
+
+function playPoPingChime() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(880, now);
+    osc1.frequency.setValueAtTime(1174.66, now + 0.12);
+    gain1.gain.setValueAtTime(0.08, now);
+    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    osc1.connect(gain1);
+    gain1.connect(ctx.destination);
+    osc1.start(now);
+    osc1.stop(now + 0.42);
+  } catch {
+    // Audio playback blocked before user interaction
+  }
+}
+
+function showWebAppNotification(po: PORequestRecord, isReminder: boolean) {
+  if (typeof window === "undefined" || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  const title = isReminder
+    ? `Reminder: Hayleys PO ${po.po_number}`
+    : `New Hayleys PO: ${po.po_number}`;
+  const body = `Lorry: ${po.vehicle_no || "N/A"} • ${new Date(
+    po.email_received_at || po.created_at
+  ).toLocaleString()}`;
+
+  try {
+    if ("serviceWorker" in navigator) {
+      void navigator.serviceWorker.ready
+        .then((reg) =>
+          reg.showNotification(title, {
+            body,
+            icon: "/images/chithila-logo.png",
+            tag: `po-${po.po_number}`,
+          })
+        )
+        .catch(() => {
+          new Notification(title, { body, icon: "/images/chithila-logo.png" });
+        });
+    } else {
+      new Notification(title, { body, icon: "/images/chithila-logo.png" });
+    }
+  } catch {
+    // Ignore browser notification exceptions
+  }
+}
 
 export function AdminDashboard({
   user,
@@ -45,10 +114,21 @@ export function AdminDashboard({
   );
   const [poTab, setPoTab] = useState<"OPEN" | "DOCS_STAGED" | "SUBMITTED">("OPEN");
   const [search, setSearch] = useState("");
+  const [vehicleFilter, setVehicleFilter] = useState("ALL");
+  const [sourceFilter, setSourceFilter] = useState<"ALL" | "EMAIL" | "MANUAL">("ALL");
+  const [docsFilter, setDocsFilter] = useState<
+    "ALL" | "INCOMPLETE" | "MISSING_INVOICE" | "MISSING_TIME_SHEET"
+  >("ALL");
+  const [paymentFilter, setPaymentFilter] = useState<"ALL" | PaymentStatus>("ALL");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+
   const [pos, setPos] = useState<PORequestRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [autoPollEnabled, setAutoPollEnabled] = useState(true);
+  const [notifPerm, setNotifPerm] = useState<string>("default");
   const [liveGmailStatus, setLiveGmailStatus] = useState<{
     connectedEmail: string | null;
     lastCheckedAt: string | null;
@@ -57,11 +137,34 @@ export function AdminDashboard({
   const [seeding, setSeeding] = useState(false);
   const [zippingPoId, setZippingPoId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [newPoAlert, setNewPoAlert] = useState<PORequestRecord | null>(null);
   const [selectedPo, setSelectedPo] = useState<PORequestRecord | null>(null);
+  const [previewZipPo, setPreviewZipPo] = useState<PORequestRecord | null>(null);
   const [showAddManualPo, setShowAddManualPo] = useState(false);
   const [showImportZips, setShowImportZips] = useState(false);
 
   const syncInFlightRef = useRef(false);
+  const knownPoStateRef = useRef<Map<string, number>>(new Map());
+  const initializedKnownRef = useRef(false);
+  const handledDeepLinkRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    const t = setTimeout(() => {
+      setNotifPerm(Notification.permission);
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  async function requestWebNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+    if (perm === "granted") {
+      playPoPingChime();
+      setBanner("Web app PO notifications enabled! You will get a ping whenever a new PO arrives.");
+    }
+  }
 
   const fetchPOs = useCallback(async () => {
     setLoading(true);
@@ -74,7 +177,45 @@ export function AdminDashboard({
         return;
       }
       const data = await res.json();
-      setPos(data.pos || []);
+      const loaded = (data.pos || []) as PORequestRecord[];
+      setPos(loaded);
+
+      // Handle ?po=<PO_NUMBER> deep link from WhatsApp / Discord / Web notification
+      if (!handledDeepLinkRef.current && typeof window !== "undefined") {
+        const targetPoNum = new URLSearchParams(window.location.search).get("po");
+        if (targetPoNum) {
+          const match = loaded.find(
+            (p) => p.po_number.toLowerCase() === targetPoNum.trim().toLowerCase()
+          );
+          if (match) {
+            handledDeepLinkRef.current = true;
+            setSelectedPo(match);
+            if (match.status === "SUBMITTED") setPoTab("SUBMITTED");
+          }
+        }
+      }
+
+      // Detect newly arrived POs / reminders (even if discovered by 24/7 server poller)
+      if (!search.trim()) {
+        if (!initializedKnownRef.current) {
+          const map = new Map<string, number>();
+          for (const p of loaded) map.set(p.id, p.reminder_count);
+          knownPoStateRef.current = map;
+          initializedKnownRef.current = true;
+        } else {
+          for (const p of loaded) {
+            const prevRem = knownPoStateRef.current.get(p.id);
+            const isNew = prevRem === undefined;
+            const isNewReminder = prevRem !== undefined && p.reminder_count > prevRem;
+            if (isNew || isNewReminder) {
+              knownPoStateRef.current.set(p.id, p.reminder_count);
+              setNewPoAlert(p);
+              playPoPingChime();
+              showWebAppNotification(p, isNewReminder);
+            }
+          }
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -101,8 +242,6 @@ export function AdminDashboard({
       if (!res.ok) return;
       const data = await res.json();
       const g = data.gmail || {};
-      const newCount = g.insertedCount || 0;
-      const remCount = g.updatedReminders || 0;
 
       setLiveGmailStatus({
         connectedEmail: g.connectedEmail || null,
@@ -110,12 +249,8 @@ export function AdminDashboard({
         error: g.error || null,
       });
 
-      if (newCount > 0 || remCount > 0) {
-        setBanner(
-          `New Gmail PO update: ${newCount} new PO(s), ${remCount} reminder update(s) loaded.`
-        );
-        await fetchPOs();
-      }
+      // Always refresh PO list on poll so server-side 24/7 discoveries appear within 10s
+      await fetchPOs();
     } catch {
       // Silent background poll failure; manual sync surfaces full details
     } finally {
@@ -191,7 +326,7 @@ export function AdminDashboard({
       const res = await fetch(`/api/po/${po.id}/zip`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ markSubmitted: false }),
+        body: JSON.stringify({ markSubmitted: false, cleanFileNames: true }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -204,6 +339,33 @@ export function AdminDashboard({
       await fetchPOs();
     } finally {
       setZippingPoId(null);
+    }
+  }
+
+  async function handleDeletePoCard(po: PORequestRecord) {
+    if (
+      !confirm(`Delete PO ${po.po_number} and all its staged documents? This cannot be undone.`)
+    ) {
+      return;
+    }
+    const res = await fetch(`/api/po/${po.id}`, { method: "DELETE" });
+    if (res.ok) {
+      setBanner(`Deleted PO ${po.po_number}.`);
+      await fetchPOs();
+    }
+  }
+
+  async function handleCyclePaymentStatus(po: PORequestRecord) {
+    const current = po.payment_status || "UNBILLED";
+    const next: PaymentStatus =
+      current === "UNBILLED" ? "INVOICED" : current === "INVOICED" ? "PAID" : "UNBILLED";
+    const res = await fetch(`/api/po/${po.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: next }),
+    });
+    if (res.ok) {
+      await fetchPOs();
     }
   }
 
@@ -230,13 +392,80 @@ export function AdminDashboard({
     router.refresh();
   }
 
-  const openList = pos.filter((p) => p.status !== "SUBMITTED");
-  const stagedList = pos.filter((p) => p.status === "DOCS_STAGED");
-  const submittedList = pos.filter((p) => p.status === "SUBMITTED");
+  const uniqueVehicles = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of pos) {
+      if (p.vehicle_no?.trim()) set.add(p.vehicle_no.trim().toUpperCase());
+    }
+    return Array.from(set).sort();
+  }, [pos]);
+
+  const filteredPos = useMemo(() => {
+    return pos.filter((p) => {
+      if (vehicleFilter !== "ALL" && p.vehicle_no.trim().toUpperCase() !== vehicleFilter) {
+        return false;
+      }
+      if (sourceFilter === "MANUAL" && p.mail_provider !== "manual") return false;
+      if (sourceFilter === "EMAIL" && p.mail_provider === "manual") return false;
+
+      const checklist = getPoDocChecklist(p);
+      if (docsFilter === "INCOMPLETE" && checklist.isComplete) return false;
+      if (
+        docsFilter === "MISSING_INVOICE" &&
+        (p.documents || []).some((d) => d.doc_type === "INVOICE")
+      ) {
+        return false;
+      }
+      if (
+        docsFilter === "MISSING_TIME_SHEET" &&
+        (p.documents || []).some((d) => d.doc_type === "TIME_SHEET")
+      ) {
+        return false;
+      }
+
+      const payStatus = p.payment_status || "UNBILLED";
+      if (paymentFilter !== "ALL" && payStatus !== paymentFilter) return false;
+
+      if (dateFrom) {
+        const poDate = (p.email_received_at || p.created_at).slice(0, 10);
+        if (poDate < dateFrom) return false;
+      }
+      if (dateTo) {
+        const poDate = (p.email_received_at || p.created_at).slice(0, 10);
+        if (poDate > dateTo) return false;
+      }
+
+      return true;
+    });
+  }, [pos, vehicleFilter, sourceFilter, docsFilter, paymentFilter, dateFrom, dateTo]);
+
+  const openList = filteredPos.filter((p) => p.status !== "SUBMITTED");
+  const stagedList = filteredPos.filter((p) => p.status === "DOCS_STAGED");
+  const submittedList = filteredPos.filter((p) => p.status === "SUBMITTED");
   const reminderCount = openList.filter((p) => p.reminder_count > 0).length;
+
+  const billingStats = useMemo(() => {
+    let invoicedLkr = 0;
+    let paidLkr = 0;
+    for (const p of filteredPos) {
+      const amt = Number(p.invoice_amount || 0);
+      if (!amt) continue;
+      if (p.payment_status === "PAID") paidLkr += amt;
+      else if (p.payment_status === "INVOICED") invoicedLkr += amt;
+    }
+    return { invoicedLkr, paidLkr };
+  }, [filteredPos]);
 
   const displayedList =
     poTab === "OPEN" ? openList : poTab === "DOCS_STAGED" ? stagedList : submittedList;
+
+  const hasActiveFilters =
+    vehicleFilter !== "ALL" ||
+    sourceFilter !== "ALL" ||
+    docsFilter !== "ALL" ||
+    paymentFilter !== "ALL" ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -285,12 +514,26 @@ export function AdminDashboard({
 
             <button
               type="button"
+              onClick={requestWebNotifications}
+              className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
+                notifPerm === "granted"
+                  ? "bg-blue-950/60 border-blue-700 text-blue-200"
+                  : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+              }`}
+              title="Enable browser/web app sound & desktop/mobile notifications for new POs"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {notifPerm === "granted" ? "Web Ping ON" : "Enable Web Ping"}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAutoPollEnabled((v) => !v)}
               title={
                 liveGmailStatus.error
                   ? `Gmail error: ${liveGmailStatus.error}`
                   : liveGmailStatus.connectedEmail
-                    ? `Polling ${liveGmailStatus.connectedEmail} every 10s`
+                    ? `Polling ${liveGmailStatus.connectedEmail} every 10s (plus 24/7 server polling)`
                     : "Gmail not connected yet — authorize in Settings"
               }
               className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
@@ -404,6 +647,40 @@ export function AdminDashboard({
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {newPoAlert && (
+          <div className="p-4 rounded-2xl bg-emerald-600 text-white shadow-lg flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Bell className="w-5 h-5 shrink-0 animate-bounce" />
+              <div className="text-sm">
+                <strong>New PO Update: PO {newPoAlert.po_number}</strong>{" "}
+                ({newPoAlert.vehicle_no || "No Lorry"}) •{" "}
+                {new Date(
+                  newPoAlert.email_received_at || newPoAlert.created_at
+                ).toLocaleString()}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPo(newPoAlert);
+                  setNewPoAlert(null);
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-white text-emerald-800 text-xs font-bold cursor-pointer"
+              >
+                Open PO {newPoAlert.po_number}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewPoAlert(null)}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {banner && (
           <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-sm font-medium flex items-center justify-between gap-3">
             <span>{banner}</span>
@@ -420,8 +697,9 @@ export function AdminDashboard({
         {liveGmailStatus.lastCheckedAt && !liveGmailStatus.connectedEmail && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
             <span>
-              Gmail auto-sync is waiting for OAuth authorization on this server. Connect{" "}
-              <strong>chithilatransport01@gmail.com</strong> in Settings to receive Hayleys PO emails automatically every 10 seconds.
+              Gmail 24/7 sync is waiting for OAuth authorization on this server. Connect{" "}
+              <strong>chithilatransport01@gmail.com</strong> in Settings to receive Hayleys PO
+              emails and instant WhatsApp / Discord / Web pings.
             </span>
             <Link
               href="/settings"
@@ -444,8 +722,8 @@ export function AdminDashboard({
           <WhatsAppAIModal onMatchedAndAttached={fetchPOs} />
         ) : (
           <>
-            {/* Summary Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {/* Summary & Billing Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
                 <div className="text-xs font-semibold text-slate-500">Pending Open POs</div>
                 <div className="text-2xl font-extrabold text-slate-900 mt-1">
@@ -470,74 +748,201 @@ export function AdminDashboard({
                   {submittedList.length}
                 </div>
               </div>
+              <div className="bg-white rounded-2xl p-4 border border-indigo-200 shadow-sm col-span-2 sm:col-span-1">
+                <div className="text-xs font-semibold text-indigo-700">Billing (LKR)</div>
+                <div className="text-sm font-extrabold text-slate-900 mt-1">
+                  Pending: {billingStats.invoicedLkr.toLocaleString()}
+                </div>
+                <div className="text-xs font-bold text-emerald-700">
+                  Paid: {billingStats.paidLkr.toLocaleString()}
+                </div>
+              </div>
             </div>
 
             {/* Filter Tabs & Search */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPoTab("OPEN")}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                    poTab === "OPEN"
-                      ? "bg-slate-900 text-white"
-                      : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  Pending POs ({openList.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPoTab("DOCS_STAGED")}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    poTab === "DOCS_STAGED"
-                      ? "bg-blue-600 text-white"
-                      : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  <FileCheck2 className="w-3.5 h-3.5" />
-                  Driver Uploaded ({stagedList.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPoTab("SUBMITTED")}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    poTab === "SUBMITTED"
-                      ? "bg-emerald-600 text-white"
-                      : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Submitted History ({submittedList.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAddManualPo(true)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  Add Manual PO
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowImportZips(true)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Archive className="w-3.5 h-3.5" />
-                  Import Past ZIPs
-                </button>
+            <div className="space-y-3">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPoTab("OPEN")}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                      poTab === "OPEN"
+                        ? "bg-slate-900 text-white"
+                        : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    Pending POs ({openList.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPoTab("DOCS_STAGED")}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      poTab === "DOCS_STAGED"
+                        ? "bg-blue-600 text-white"
+                        : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <FileCheck2 className="w-3.5 h-3.5" />
+                    Driver Uploaded ({stagedList.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPoTab("SUBMITTED")}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      poTab === "SUBMITTED"
+                        ? "bg-emerald-600 text-white"
+                        : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Submitted History ({submittedList.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddManualPo(true)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    Add Manual PO
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowImportZips(true)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    Import Past ZIPs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFilters((v) => !v)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                      hasActiveFilters || showFilters
+                        ? "bg-blue-50 border-blue-300 text-blue-800"
+                        : "bg-white border-slate-300 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    Filters{hasActiveFilters ? " •" : ""}
+                  </button>
+                </div>
+
+                <div className="relative w-full md:w-96">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder='Search PO ("Po 6530010932"), Lorry ("DAC-1694"), Ref...'
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
               </div>
 
-              <div className="relative w-full md:w-96">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder='Search PO ("Po 6530010932"), Lorry ("DAC-1694"), Ref...'
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
+              {showFilters && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">Vehicle / Lorry</label>
+                    <select
+                      value={vehicleFilter}
+                      onChange={(e) => setVehicleFilter(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      <option value="ALL">All Vehicles</option>
+                      {uniqueVehicles.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">Source</label>
+                    <select
+                      value={sourceFilter}
+                      onChange={(e) =>
+                        setSourceFilter(e.target.value as "ALL" | "EMAIL" | "MANUAL")
+                      }
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      <option value="ALL">All Sources</option>
+                      <option value="EMAIL">Email POs</option>
+                      <option value="MANUAL">Manual POs</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">Docs Checklist</label>
+                    <select
+                      value={docsFilter}
+                      onChange={(e) =>
+                        setDocsFilter(
+                          e.target.value as
+                            | "ALL"
+                            | "INCOMPLETE"
+                            | "MISSING_INVOICE"
+                            | "MISSING_TIME_SHEET"
+                        )
+                      }
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      <option value="ALL">All Docs</option>
+                      <option value="INCOMPLETE">Incomplete Docs</option>
+                      <option value="MISSING_INVOICE">Missing Invoice</option>
+                      <option value="MISSING_TIME_SHEET">Missing Time Sheet</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">Payment</label>
+                    <select
+                      value={paymentFilter}
+                      onChange={(e) => setPaymentFilter(e.target.value as "ALL" | PaymentStatus)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      <option value="ALL">All Billing</option>
+                      <option value="UNBILLED">Unbilled</option>
+                      <option value="INVOICED">Invoiced</option>
+                      <option value="PAID">Paid</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 mb-1">From Date</label>
+                    <input
+                      type="date"
+                      value={dateFrom}
+                      onChange={(e) => setDateFrom(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div className="flex flex-col justify-between">
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">To Date</label>
+                      <input
+                        type="date"
+                        value={dateTo}
+                        onChange={(e) => setDateTo(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                      />
+                    </div>
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVehicleFilter("ALL");
+                          setSourceFilter("ALL");
+                          setDocsFilter("ALL");
+                          setPaymentFilter("ALL");
+                          setDateFrom("");
+                          setDateTo("");
+                        }}
+                        className="mt-1 text-right text-blue-700 font-bold hover:underline cursor-pointer"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* PO Cards Grid */}
@@ -549,11 +954,13 @@ export function AdminDashboard({
               <div className="bg-white rounded-2xl p-10 text-center border border-slate-200 space-y-3">
                 <Sparkles className="w-8 h-8 text-slate-400 mx-auto" />
                 <div>
-                  <p className="font-bold text-slate-800">No POs in this tab</p>
+                  <p className="font-bold text-slate-800">No POs in this view</p>
                   <p className="text-xs text-slate-500 mt-1">
-                    {demoMode
-                      ? 'Click "Load Demo Data", "Add Manual PO", or sync Gmail/Titan to load POs.'
-                      : 'Click "Add Manual PO" or "Sync Gmail / Titan Now" to fetch live Hayleys / Advantis PO emails.'}
+                    {hasActiveFilters
+                      ? "Try clearing your active filters above."
+                      : demoMode
+                        ? 'Click "Load Demo Data", "Add Manual PO", or sync Gmail/Titan to load POs.'
+                        : 'Click "Add Manual PO" or "Sync Gmail / Titan Now" to fetch live Hayleys / Advantis PO emails.'}
                   </p>
                 </div>
               </div>
@@ -562,6 +969,9 @@ export function AdminDashboard({
                 {displayedList.map((po) => {
                   const docs = po.documents || [];
                   const isZippingThis = zippingPoId === po.id;
+                  const checklist = getPoDocChecklist(po);
+                  const payStatus = po.payment_status || "UNBILLED";
+
                   return (
                     <div
                       key={po.id}
@@ -583,8 +993,41 @@ export function AdminDashboard({
                                 </span>
                               )}
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePoCard(po)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              title="Delete PO"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                          <StatusBadge status={po.status} reminderCount={po.reminder_count} />
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge status={po.status} reminderCount={po.reminder_count} />
+                            <button
+                              type="button"
+                              onClick={() => handleCyclePaymentStatus(po)}
+                              title="Click to cycle payment status (Unbilled -> Invoiced -> Paid)"
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer ${
+                                payStatus === "PAID"
+                                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                  : payStatus === "INVOICED"
+                                    ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                                    : "bg-slate-100 text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              {payStatus === "PAID"
+                                ? "Paid"
+                                : payStatus === "INVOICED"
+                                  ? "Invoiced"
+                                  : "Unbilled"}
+                              {po.invoice_amount
+                                ? ` • LKR ${Number(po.invoice_amount).toLocaleString()}`
+                                : ""}
+                            </button>
+                          </div>
+
                           <p className="text-xs text-slate-500 truncate">
                             {po.email_subject || "CHITHILA PO REPORT"}
                           </p>
@@ -604,9 +1047,11 @@ export function AdminDashboard({
                             </span>
                           </div>
                           <div>
-                            <span className="text-slate-500 block">Seal No</span>
+                            <span className="text-slate-500 block">
+                              {po.invoice_number ? "Invoice No" : "Seal No"}
+                            </span>
                             <span className="font-semibold text-slate-800">
-                              {po.seal_no || "—"}
+                              {po.invoice_number || po.seal_no || "—"}
                             </span>
                           </div>
                           <div>
@@ -617,29 +1062,47 @@ export function AdminDashboard({
                           </div>
                         </div>
 
-                        {docs.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {docs.map((d) => (
-                              <span
-                                key={d.id}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-semibold"
-                              >
-                                {getDocTypeLabel(d.doc_type, d.custom_label)}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        {/* Doc Completeness Checklist */}
+                        <div className="flex flex-wrap gap-1">
+                          {checklist.items.map((item) => (
+                            <span
+                              key={item.docType}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                item.present
+                                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                  : "bg-slate-50 text-slate-400 border-slate-200"
+                              }`}
+                            >
+                              {item.present ? (
+                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
+                              ) : (
+                                <Circle className="w-2.5 h-2.5 text-slate-300" />
+                              )}
+                              {item.label}
+                            </span>
+                          ))}
+                        </div>
                       </div>
 
                       <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
                         {po.zip_url && (
-                          <a
-                            href={`${po.zip_url}${po.zip_url.includes("?") ? "&" : "?"}download=1`}
-                            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-                          >
-                            <Download className="w-4 h-4" />
-                            {po.zip_filename || `Po ${po.po_number}.zip`}
-                          </a>
+                          <>
+                            <a
+                              href={`${po.zip_url}${po.zip_url.includes("?") ? "&" : "?"}download=1`}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Download className="w-4 h-4" />
+                              {po.zip_filename || `Po ${po.po_number}.zip`}
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewZipPo(po)}
+                              className="py-2.5 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                              title="Preview files inside ZIP"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
 
                         {po.status !== "SUBMITTED" && docs.length > 0 && (
@@ -685,6 +1148,10 @@ export function AdminDashboard({
           onClose={() => setSelectedPo(null)}
           onUpdated={fetchPOs}
         />
+      )}
+
+      {previewZipPo && (
+        <ZipPreviewModal po={previewZipPo} onClose={() => setPreviewZipPo(null)} />
       )}
 
       {showAddManualPo && (

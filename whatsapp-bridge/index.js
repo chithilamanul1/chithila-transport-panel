@@ -203,6 +203,29 @@ async function resetSessionAndReconnect() {
   setTimeout(() => startWhatsApp(), 500);
 }
 
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function normalizeSriLankaJid(rawPhone) {
+  const clean = String(rawPhone || "").trim();
+  if (!clean) return null;
+  if (clean.includes("@")) return clean;
+  let digits = clean.replace(/\D/g, "");
+  if (!digits) return null;
+  if (digits.startsWith("0") && digits.length === 10) {
+    digits = `94${digits.slice(1)}`;
+  } else if (digits.length === 9 && digits.startsWith("7")) {
+    digits = `94${digits}`;
+  }
+  return `${digits}@s.whatsapp.net`;
+}
+
 const server = http.createServer(async (req, res) => {
   if (BRIDGE_SECRET && req.headers["x-bridge-secret"] !== BRIDGE_SECRET) {
     res.writeHead(401, { "Content-Type": "application/json" });
@@ -220,6 +243,68 @@ const server = http.createServer(async (req, res) => {
         error: lastError,
       })
     );
+    return;
+  }
+
+  if (req.url === "/send" && req.method === "POST") {
+    if (!sock || connectionState !== "connected") {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error: `WhatsApp bridge is not connected (state: ${connectionState}). Scan QR in Dashboard first.`,
+        })
+      );
+      return;
+    }
+
+    try {
+      const body = await readJsonBody(req);
+      const message = String(body.message || body.text || "").trim();
+      const rawTargets = Array.isArray(body.to)
+        ? body.to
+        : String(body.to || body.phone || "")
+            .split(/[,;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+      if (!message || rawTargets.length === 0) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Both 'to' and 'message' are required." }));
+        return;
+      }
+
+      const results = [];
+      for (const target of rawTargets) {
+        const jid = normalizeSriLankaJid(target);
+        if (!jid) {
+          results.push({ target, ok: false, error: "Invalid phone number" });
+          continue;
+        }
+        try {
+          const sent = await sock.sendMessage(jid, { text: message });
+          results.push({ target, jid, ok: true, messageId: sent?.key?.id || null });
+        } catch (sendErr) {
+          results.push({
+            target,
+            jid,
+            ok: false,
+            error: sendErr instanceof Error ? sendErr.message : String(sendErr),
+          });
+        }
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: results.some((r) => r.ok), results }));
+    } catch (err) {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed sending WhatsApp message",
+        })
+      );
+    }
     return;
   }
 

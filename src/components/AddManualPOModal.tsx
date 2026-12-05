@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { enhanceDocumentImage } from "@/lib/scanEnhance";
-import { DOC_TYPES, type DocType, type PORequestRecord } from "@/lib/types";
+import { DOC_TYPES, type DocType, type PORequestRecord, type PaymentStatus } from "@/lib/types";
 
 interface QueuedManualFile {
   file: File;
@@ -56,11 +56,16 @@ export function AddManualPOModal({
   const [containerNo, setContainerNo] = useState("");
   const [vehicleSize, setVehicleSize] = useState("");
   const [notes, setNotes] = useState("");
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [invoiceAmount, setInvoiceAmount] = useState("");
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>("UNBILLED");
 
   const [defaultDocType, setDefaultDocType] = useState<DocType>("INVOICE");
   const [queuedFiles, setQueuedFiles] = useState<QueuedManualFile[]>([]);
   const [convertToPdf, setConvertToPdf] = useState(true);
   const [enhanceScan, setEnhanceScan] = useState(true);
+  const [cleanFileNames, setCleanFileNames] = useState(true);
+  const [mergeIntoSinglePdf, setMergeIntoSinglePdf] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
   const [detecting, setDetecting] = useState(false);
@@ -84,15 +89,25 @@ export function AddManualPOModal({
       const res = await fetch("/api/po/extract-invoice", { method: "POST", body: fd });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.poNumber) {
-        if (!poNumber.trim()) setPoNumber(data.poNumber);
+      if (data.poNumber || data.invoiceNumber || data.invoiceAmount) {
+        if (data.poNumber && !poNumber.trim()) setPoNumber(data.poNumber);
         if (!vehicleNo.trim() && data.vehicleNo) setVehicleNo(data.vehicleNo);
         if (!refNo.trim() && data.refNo) setRefNo(data.refNo);
+        if (!invoiceNumber.trim() && data.invoiceNumber) setInvoiceNumber(data.invoiceNumber);
+        if (!invoiceAmount.trim() && data.invoiceAmount) {
+          setInvoiceAmount(String(data.invoiceAmount));
+          if (paymentStatus === "UNBILLED") setPaymentStatus("INVOICED");
+        }
         if (data.existingPo) {
           setExistingPo(data.existingPo);
         }
+        const parts = [
+          data.poNumber ? `PO ${data.poNumber}` : null,
+          data.invoiceNumber ? `Inv ${data.invoiceNumber}` : null,
+          data.invoiceAmount ? `LKR ${Number(data.invoiceAmount).toLocaleString()}` : null,
+        ].filter(Boolean);
         setDetectBanner(
-          `Detected PO ${data.poNumber} from "${file.name}" (${data.source.replace("_", " ")}).`
+          `Detected ${parts.join(" • ")} from "${file.name}" (${data.source.replace("_", " ")}).`
         );
       }
     } finally {
@@ -137,8 +152,13 @@ export function AddManualPOModal({
       fd.set("containerNo", containerNo);
       fd.set("vehicleSize", vehicleSize);
       fd.set("notes", notes);
+      if (invoiceNumber.trim()) fd.set("invoiceNumber", invoiceNumber.trim());
+      if (invoiceAmount.trim()) fd.set("invoiceAmount", invoiceAmount.trim());
+      fd.set("paymentStatus", paymentStatus);
       fd.set("docType", defaultDocType);
       fd.set("convertToPdf", String(convertToPdf));
+      fd.set("cleanFileNames", String(cleanFileNames));
+      fd.set("mergeIntoSinglePdf", String(mergeIntoSinglePdf));
       fd.set("createZip", String(mode === "CREATE_AND_ZIP"));
       fd.set(
         "fileDocTypes",
@@ -409,6 +429,22 @@ export function AddManualPOModal({
                     />
                     Crisp Scan B&amp;W Filter
                   </label>
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={cleanFileNames}
+                      onChange={(e) => setCleanFileNames(e.target.checked)}
+                    />
+                    Clean ZIP Names
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={mergeIntoSinglePdf}
+                      onChange={(e) => setMergeIntoSinglePdf(e.target.checked)}
+                    />
+                    Merge into 1 PDF
+                  </label>
                 </div>
 
                 {(detecting || detectBanner) && (
@@ -467,6 +503,59 @@ export function AddManualPOModal({
                     ))}
                   </div>
                 )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Invoice No (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={invoiceNumber}
+                    onChange={(e) => {
+                      setInvoiceNumber(e.target.value);
+                      if (e.target.value.trim() && paymentStatus === "UNBILLED") {
+                        setPaymentStatus("INVOICED");
+                      }
+                    }}
+                    placeholder="e.g. INV-2026-041"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Amount (LKR)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={invoiceAmount}
+                    onChange={(e) => {
+                      setInvoiceAmount(e.target.value);
+                      if (Number(e.target.value) > 0 && paymentStatus === "UNBILLED") {
+                        setPaymentStatus("INVOICED");
+                      }
+                    }}
+                    placeholder="e.g. 45000"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Payment Status
+                  </label>
+                  <select
+                    value={paymentStatus}
+                    onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                  >
+                    <option value="UNBILLED">Unbilled</option>
+                    <option value="INVOICED">Invoiced</option>
+                    <option value="PAID">Paid</option>
+                  </select>
+                </div>
               </div>
 
               <div>

@@ -1,12 +1,21 @@
+import path from "node:path";
 import {
   addPODocument,
   addSubmissionLog,
+  getCompanySettings,
   getPORequestById,
+  updatePORequestDetails,
   updatePOStatus,
 } from "./db";
-import { imagesToPdfBuffer, isImageFile } from "./pdf";
+import { extractPoFromDocument } from "./invoiceExtractor";
+import { imagesToPdfBuffer, isImageFile, mergeFilesToPdfBuffer } from "./pdf";
 import { readStoredFile, saveStoredFile } from "./storage";
-import { DOC_TYPES, type DocType, type PORequestRecord, type PODocumentRecord } from "./types";
+import {
+  DOC_TYPES,
+  type DocType,
+  type PODocumentRecord,
+  type PORequestRecord,
+} from "./types";
 import { createPOZip, type ZipInputFile } from "./zipper";
 
 export const MAX_PO_FILE_BYTES = 25 * 1024 * 1024;
@@ -18,6 +27,18 @@ const ALLOWED_MIME_PREFIXES = [
   "image/webp",
 ];
 
+const DOC_TYPE_CLEAN_PREFIX: Record<DocType, string> = {
+  INVOICE: "Invoice",
+  TIME_SHEET: "TimeSheet",
+  GATE_PASS: "GatePass",
+  BOI_PASS: "BOIPass",
+  HIGHWAY_PASS: "HighwayPass",
+  CUSDEC: "Cusdec",
+  POD: "DeliveryNote_POD",
+  SEAL_PHOTO: "SealPhoto",
+  OTHER: "Document",
+};
+
 export function normalizeDocType(raw: unknown, fallback: DocType = "OTHER"): DocType {
   const val = String(raw || "");
   return DOC_TYPES.some((d) => d.value === val) ? (val as DocType) : fallback;
@@ -26,6 +47,59 @@ export function normalizeDocType(raw: unknown, fallback: DocType = "OTHER"): Doc
 export function isAllowedPoFile(file: File): boolean {
   if (ALLOWED_MIME_PREFIXES.includes(file.type.toLowerCase())) return true;
   return /\.(pdf|jpe?g|png|webp)$/i.test(file.name.toLowerCase());
+}
+
+export function buildCleanDocZipFilename(
+  poNumber: string,
+  doc: Pick<PODocumentRecord, "doc_type" | "custom_label" | "file_name">
+): string {
+  const ext = path.extname(doc.file_name || "").toLowerCase() || ".pdf";
+  let prefix = DOC_TYPE_CLEAN_PREFIX[doc.doc_type] || "Document";
+  if (doc.doc_type === "OTHER" && doc.custom_label?.trim()) {
+    prefix = doc.custom_label
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "Document";
+  }
+  const safePo = poNumber.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  return `${prefix}_${safePo}${ext}`;
+}
+
+async function tryAutoFillInvoiceDetails(params: {
+  po: PORequestRecord;
+  fileName: string;
+  mimeType: string;
+  buffer: Buffer;
+}) {
+  const { po, fileName, mimeType, buffer } = params;
+  if (po.invoice_number && po.invoice_amount) return;
+
+  const settings = await getCompanySettings().catch(() => null);
+  const extracted = await extractPoFromDocument({
+    fileName,
+    mimeType,
+    buffer,
+    openPOs: [po],
+    model: settings?.openrouter_model,
+    aiEnabled: settings?.ai_enabled ?? true,
+  }).catch(() => null);
+
+  if (!extracted) return;
+
+  const patch: Parameters<typeof updatePORequestDetails>[1] = {};
+  if (!po.invoice_number && extracted.invoiceNumber) {
+    patch.invoice_number = extracted.invoiceNumber;
+  }
+  if ((po.invoice_amount === null || po.invoice_amount === undefined) && extracted.invoiceAmount) {
+    patch.invoice_amount = extracted.invoiceAmount;
+  }
+  if ((!po.payment_status || po.payment_status === "UNBILLED") && (extracted.invoiceNumber || extracted.invoiceAmount)) {
+    patch.payment_status = "INVOICED";
+  }
+
+  if (Object.keys(patch).length > 0) {
+    await updatePORequestDetails(po.id, patch).catch(() => undefined);
+  }
 }
 
 export async function persistPoUploadedFiles(params: {
@@ -69,7 +143,6 @@ export async function persistPoUploadedFiles(params: {
   const uploaded: PODocumentRecord[] = [];
   const zipInputs: ZipInputFile[] = [];
 
-  // Group scanned images by docType + customLabel so each doc type becomes its own clean PDF
   const imageGroups = new Map<
     string,
     {
@@ -85,6 +158,15 @@ export async function persistPoUploadedFiles(params: {
     const label = fileCustomLabels[i] !== undefined ? fileCustomLabels[i] : customLabel;
     const buffer = Buffer.from(await file.arrayBuffer());
     const mime = file.type || "application/octet-stream";
+
+    if (docType === "INVOICE") {
+      await tryAutoFillInvoiceDetails({
+        po,
+        fileName: file.name,
+        mimeType: mime,
+        buffer,
+      });
+    }
 
     if (convertToPdf && isImageFile(mime, file.name)) {
       const groupKey = `${docType}::${label || ""}`;
@@ -127,7 +209,7 @@ export async function persistPoUploadedFiles(params: {
 
   for (const group of imageGroups.values()) {
     const pdfBuffer = await imagesToPdfBuffer(group.pages);
-    const pdfName = `Scan_PO_${po.po_number}_${group.docType}_${Date.now().toString().slice(-5)}.pdf`;
+    const pdfName = `${DOC_TYPE_CLEAN_PREFIX[group.docType] || "Scan"}_${po.po_number}_${Date.now().toString().slice(-4)}.pdf`;
     const stored = await saveStoredFile({
       folder: "uploads",
       poNumber: po.po_number,
@@ -162,6 +244,8 @@ export async function buildAndSavePoZip(params: {
   poId: string;
   includeStaged?: boolean;
   fallbackZipInputs?: ZipInputFile[];
+  cleanFileNames?: boolean;
+  mergeIntoSinglePdf?: boolean;
   markSubmitted?: boolean;
   actorName: string;
   notes?: string;
@@ -177,6 +261,8 @@ export async function buildAndSavePoZip(params: {
     poId,
     includeStaged = true,
     fallbackZipInputs = [],
+    cleanFileNames = true,
+    mergeIntoSinglePdf = false,
     markSubmitted = false,
     actorName,
     notes,
@@ -188,13 +274,16 @@ export async function buildAndSavePoZip(params: {
   }
 
   const allDocs = refreshedPo.documents || [];
-  const zipInputs: ZipInputFile[] = [];
+  let zipInputs: Array<ZipInputFile & { mimeType?: string }> = [];
 
   if (includeStaged && allDocs.length > 0) {
     for (const doc of allDocs) {
       try {
         const buf = await readStoredFile(doc.storage_path);
-        zipInputs.push({ name: doc.file_name, buffer: buf });
+        const name = cleanFileNames
+          ? buildCleanDocZipFilename(refreshedPo.po_number, doc)
+          : doc.file_name;
+        zipInputs.push({ name, buffer: buf, mimeType: doc.mime_type });
       } catch (err) {
         console.warn(`Could not read staged file ${doc.storage_path}:`, err);
       }
@@ -205,6 +294,12 @@ export async function buildAndSavePoZip(params: {
 
   if (zipInputs.length === 0) {
     throw new Error("Please attach or stage at least one document before creating the ZIP.");
+  }
+
+  if (mergeIntoSinglePdf) {
+    const mergedPdfBuffer = await mergeFilesToPdfBuffer(zipInputs);
+    const safePo = refreshedPo.po_number.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    zipInputs = [{ name: `PO_${safePo}_Combined.pdf`, buffer: mergedPdfBuffer }];
   }
 
   const zipResult = await createPOZip(refreshedPo.po_number, zipInputs);

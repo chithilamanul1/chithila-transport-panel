@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS po_requests (
   submitted_by TEXT,
   notes TEXT,
 
+  -- Invoice & Payment Tracking
+  invoice_number TEXT,
+  invoice_amount NUMERIC(12,2),
+  payment_status TEXT NOT NULL DEFAULT 'UNBILLED' CHECK (payment_status IN ('UNBILLED', 'INVOICED', 'PAID')),
+  paid_at TIMESTAMPTZ,
+
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -112,6 +118,7 @@ CREATE TABLE IF NOT EXISTS company_settings (
   -- OpenRouter AI Config (overrides env if saved in UI)
   ai_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   openrouter_model TEXT NOT NULL DEFAULT 'google/gemini-2.5-flash',
+  whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563',
 
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

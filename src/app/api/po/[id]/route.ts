@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import {
+  deletePORequest,
   getPORequestById,
   updatePORequestDetails,
   updatePOStatus,
 } from "@/lib/db";
-import type { POStatus } from "@/lib/types";
+import { deleteStoredFile } from "@/lib/storage";
+import type { POStatus, PaymentStatus } from "@/lib/types";
 
 export async function PATCH(
   request: Request,
@@ -25,6 +27,19 @@ export async function PATCH(
   try {
     const body = (await request.json()) as Record<string, unknown>;
 
+    const parsedAmount =
+      body.invoice_amount === null || body.invoice_amount === ""
+        ? null
+        : body.invoice_amount !== undefined
+          ? Number(body.invoice_amount)
+          : undefined;
+
+    const paymentStatusRaw = body.payment_status ? String(body.payment_status) : undefined;
+    const validPaymentStatus =
+      paymentStatusRaw && ["UNBILLED", "INVOICED", "PAID"].includes(paymentStatusRaw)
+        ? (paymentStatusRaw as PaymentStatus)
+        : undefined;
+
     await updatePORequestDetails(id, {
       vehicle_no: body.vehicle_no !== undefined ? String(body.vehicle_no) : undefined,
       ref_no: body.ref_no !== undefined ? String(body.ref_no) : undefined,
@@ -36,6 +51,15 @@ export async function PATCH(
       vendor: body.vendor !== undefined ? String(body.vendor) : undefined,
       notes: body.notes !== undefined ? String(body.notes) : undefined,
       from_email: body.from_email !== undefined ? String(body.from_email) : undefined,
+      invoice_number:
+        body.invoice_number !== undefined
+          ? body.invoice_number
+            ? String(body.invoice_number)
+            : null
+          : undefined,
+      invoice_amount:
+        parsedAmount !== undefined && !Number.isNaN(parsedAmount as number) ? parsedAmount : undefined,
+      payment_status: validPaymentStatus,
     });
 
     if (body.status !== undefined) {
@@ -63,4 +87,26 @@ export async function PATCH(
       { status: 500 }
     );
   }
+}
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const user = await getSessionUser();
+  if (!user || user.role !== "ADMIN") {
+    return NextResponse.json({ error: "Admin access required" }, { status: 403 });
+  }
+
+  const { id } = await context.params;
+  const deleted = await deletePORequest(id);
+  if (!deleted) {
+    return NextResponse.json({ error: "PO not found" }, { status: 404 });
+  }
+
+  for (const doc of deleted.documents || []) {
+    await deleteStoredFile(doc.storage_path).catch(() => undefined);
+  }
+
+  return NextResponse.json({ ok: true, deletedId: id, poNumber: deleted.po_number });
 }

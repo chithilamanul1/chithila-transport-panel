@@ -3,6 +3,7 @@
 import {
   Archive,
   CheckCircle2,
+  Circle,
   Download,
   Edit3,
   Eye,
@@ -19,9 +20,12 @@ import { enhanceDocumentImage } from "@/lib/scanEnhance";
 import {
   DOC_TYPES,
   getDocTypeLabel,
+  getPoDocChecklist,
   type DocType,
   type PORequestRecord,
+  type PaymentStatus,
 } from "@/lib/types";
+import { ZipPreviewModal } from "./ZipPreviewModal";
 
 interface QueuedFileItem {
   file: File;
@@ -65,6 +69,8 @@ export function UploadDispatchModal({
   const [notes, setNotes] = useState(po.notes || "");
   const [convertToPdf, setConvertToPdf] = useState(true);
   const [enhanceScan, setEnhanceScan] = useState(true);
+  const [cleanFileNames, setCleanFileNames] = useState(true);
+  const [mergeIntoSinglePdf, setMergeIntoSinglePdf] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
   const [showEditDetails, setShowEditDetails] = useState(false);
@@ -73,7 +79,18 @@ export function UploadDispatchModal({
   const [editCusdec, setEditCusdec] = useState(po.cusdec_no || "");
   const [editSeal, setEditSeal] = useState(po.seal_no || "");
   const [editFromEmail, setEditFromEmail] = useState(po.from_email || "");
+  const [editInvoiceNo, setEditInvoiceNo] = useState(po.invoice_number || "");
+  const [editInvoiceAmt, setEditInvoiceAmt] = useState(
+    po.invoice_amount !== null && po.invoice_amount !== undefined
+      ? String(po.invoice_amount)
+      : ""
+  );
+  const [editPaymentStatus, setEditPaymentStatus] = useState<PaymentStatus>(
+    po.payment_status || "UNBILLED"
+  );
   const [savingDetails, setSavingDetails] = useState(false);
+  const [deletingPo, setDeletingPo] = useState(false);
+  const [showZipPreview, setShowZipPreview] = useState(false);
 
   const [stagingFiles, setStagingFiles] = useState(false);
   const [zippingOnly, setZippingOnly] = useState(false);
@@ -154,6 +171,9 @@ export function UploadDispatchModal({
           cusdec_no: editCusdec,
           seal_no: editSeal,
           from_email: editFromEmail,
+          invoice_number: editInvoiceNo,
+          invoice_amount: editInvoiceAmt === "" ? null : Number(editInvoiceAmt),
+          payment_status: editPaymentStatus,
         }),
       });
       const data = await res.json();
@@ -164,10 +184,34 @@ export function UploadDispatchModal({
       setCurrentPo(data.po);
       setPreviewData(null);
       setShowEditDetails(false);
-      setInfoBanner("Updated PO details.");
+      setInfoBanner("Updated PO & invoice tracking details.");
       await onUpdated();
     } finally {
       setSavingDetails(false);
+    }
+  }
+
+  async function handleDeletePo() {
+    if (
+      !confirm(
+        `Delete PO ${currentPo.po_number} and all its staged files? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setDeletingPo(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/po/${currentPo.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to delete PO");
+        return;
+      }
+      await onUpdated();
+      onClose();
+    } finally {
+      setDeletingPo(false);
     }
   }
 
@@ -192,6 +236,8 @@ export function UploadDispatchModal({
     }
     fd.set("notes", notes);
     fd.set("convertToPdf", String(convertToPdf));
+    fd.set("cleanFileNames", String(cleanFileNames));
+    fd.set("mergeIntoSinglePdf", String(mergeIntoSinglePdf));
     fd.set(
       "fileDocTypes",
       JSON.stringify(extraFiles.map((q) => q.docType))
@@ -219,6 +265,13 @@ export function UploadDispatchModal({
         return;
       }
       setCurrentPo(data.po);
+      setEditInvoiceNo(data.po.invoice_number || "");
+      setEditInvoiceAmt(
+        data.po.invoice_amount !== null && data.po.invoice_amount !== undefined
+          ? String(data.po.invoice_amount)
+          : ""
+      );
+      setEditPaymentStatus(data.po.payment_status || "UNBILLED");
       setExtraFiles([]);
       setCustomLabel("");
       setZipSuccess(null);
@@ -327,6 +380,7 @@ export function UploadDispatchModal({
   const stagedCount = currentPo.documents?.length || 0;
   const totalCount = stagedCount + extraFiles.length;
   const canReplyAll = Boolean(currentPo.from_email?.trim()) || demoMode;
+  const checklist = getPoDocChecklist(currentPo);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -352,7 +406,17 @@ export function UploadDispatchModal({
                 className="px-2 py-0.5 rounded-md border border-slate-200 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
               >
                 <Edit3 className="w-3 h-3" />
-                Edit Details
+                Edit / Billing
+              </button>
+              <button
+                type="button"
+                disabled={deletingPo}
+                onClick={handleDeletePo}
+                className="px-2 py-0.5 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                title="Delete PO"
+              >
+                <Trash2 className="w-3 h-3" />
+                Delete
               </button>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -360,6 +424,13 @@ export function UploadDispatchModal({
               <code className="font-semibold text-slate-800">
                 Po {currentPo.po_number}.zip
               </code>
+              {currentPo.invoice_amount ? (
+                <>
+                  {" "}
+                  • <strong>LKR {Number(currentPo.invoice_amount).toLocaleString()}</strong> (
+                  {currentPo.payment_status || "INVOICED"})
+                </>
+              ) : null}
             </p>
           </div>
           <button
@@ -372,10 +443,45 @@ export function UploadDispatchModal({
         </div>
 
         <div className="p-6 space-y-5">
+          {/* Document Completeness Checklist */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-700 uppercase tracking-wider">
+                Document Checklist ({checklist.completedCount}/{checklist.totalCount})
+              </span>
+              {checklist.isComplete ? (
+                <span className="text-emerald-700 font-bold">All Core Docs Ready</span>
+              ) : (
+                <span className="text-amber-700 font-semibold">
+                  Missing: {checklist.missingLabels.join(", ")}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {checklist.items.map((item) => (
+                <span
+                  key={item.docType}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                    item.present
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      : "bg-white border-slate-200 text-slate-500"
+                  }`}
+                >
+                  {item.present ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Circle className="w-3.5 h-3.5 text-slate-300" />
+                  )}
+                  {item.label}
+                </span>
+              ))}
+            </div>
+          </div>
+
           {showEditDetails && (
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                Edit PO Metadata
+                Edit PO &amp; Invoice Billing Details
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                 <div>
@@ -414,15 +520,51 @@ export function UploadDispatchModal({
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Invoice Number</label>
+                  <input
+                    type="text"
+                    value={editInvoiceNo}
+                    onChange={(e) => setEditInvoiceNo(e.target.value)}
+                    placeholder="e.g. INV-2026-041"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold text-slate-600 mb-1">
-                    Reply-To Email (Optional, for Reply-All)
+                    Invoice Amount (LKR)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editInvoiceAmt}
+                    onChange={(e) => setEditInvoiceAmt(e.target.value)}
+                    placeholder="e.g. 45000"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Payment Status</label>
+                  <select
+                    value={editPaymentStatus}
+                    onChange={(e) => setEditPaymentStatus(e.target.value as PaymentStatus)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                  >
+                    <option value="UNBILLED">Unbilled</option>
+                    <option value="INVOICED">Invoiced</option>
+                    <option value="PAID">Paid</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    Reply-To Email (for Reply-All)
                   </label>
                   <input
                     type="email"
                     value={editFromEmail}
                     onChange={(e) => setEditFromEmail(e.target.value)}
-                    placeholder="e.g. bhagya.srimali@advantis.world"
+                    placeholder="bhagya.srimali@advantis.world"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                   />
                 </div>
@@ -520,11 +662,20 @@ export function UploadDispatchModal({
                     {zipSuccess && (
                       <div className="text-emerald-700 mt-0.5">
                         {formatBytes(zipSuccess.zipSizeBytes)} •{" "}
-                        {zipSuccess.includedFiles.length} file(s) inside
+                        {zipSuccess.includedFiles.length} file(s):{" "}
+                        {zipSuccess.includedFiles.join(", ")}
                       </div>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowZipPreview(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Preview ZIP
+                    </button>
                     <a
                       href={`${(zipSuccess?.zipUrl || currentPo.zip_url)!}${
                         (zipSuccess?.zipUrl || currentPo.zip_url)!.includes("?") ? "&" : "?"
@@ -603,7 +754,7 @@ export function UploadDispatchModal({
                 </div>
               )}
 
-              {/* Add Additional Files (Invoice, Time Sheet, Gate Pass, etc.) */}
+              {/* Add Additional Files */}
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
@@ -651,7 +802,7 @@ export function UploadDispatchModal({
                       Drop PDFs / Scans (Invoice, Time Sheet, Gate Pass) or tap to select
                     </p>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      PDF, JPEG, PNG, WebP • Multiple files supported with per-file doc type tags
+                      PDF, JPEG, PNG, WebP • Uploading an Invoice also auto-reads Invoice No &amp; Amount
                     </p>
                   </div>
                   <input
@@ -674,7 +825,7 @@ export function UploadDispatchModal({
                       checked={convertToPdf}
                       onChange={(e) => setConvertToPdf(e.target.checked)}
                     />
-                    Auto-Convert Photos to PDF (Replaces CamScanner)
+                    Auto-Convert Photos to PDF
                   </label>
                   <label className="flex items-center gap-1.5 font-semibold">
                     <input
@@ -683,6 +834,22 @@ export function UploadDispatchModal({
                       onChange={(e) => setEnhanceScan(e.target.checked)}
                     />
                     Crisp Scan B&amp;W Filter
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={cleanFileNames}
+                      onChange={(e) => setCleanFileNames(e.target.checked)}
+                    />
+                    Clean ZIP Names (e.g. Invoice_{currentPo.po_number}.pdf)
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={mergeIntoSinglePdf}
+                      onChange={(e) => setMergeIntoSinglePdf(e.target.checked)}
+                    />
+                    Merge All into 1 Combined PDF
                   </label>
                 </div>
 
@@ -812,7 +979,7 @@ export function UploadDispatchModal({
                 </div>
               )}
 
-              {/* Action Buttons: Manual ZIP Creation + Reply-All Dispatch */}
+              {/* Action Buttons */}
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <button
                   type="button"
@@ -832,7 +999,7 @@ export function UploadDispatchModal({
                   onClick={handleSubmit}
                   title={
                     !canReplyAll
-                      ? "Add a Reply-To email in Edit Details or use Make ZIP & Download"
+                      ? "Add a Reply-To email in Edit / Billing or use Make ZIP & Download"
                       : undefined
                   }
                   className="flex-1 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
@@ -847,13 +1014,17 @@ export function UploadDispatchModal({
                 <p className="text-[11px] text-slate-500 text-center">
                   No email thread attached to this manual PO — use{" "}
                   <strong>Make ZIP &amp; Download</strong> or add a Reply-To email under{" "}
-                  <strong>Edit Details</strong>.
+                  <strong>Edit / Billing</strong>.
                 </p>
               )}
             </>
           )}
         </div>
       </div>
+
+      {showZipPreview && (
+        <ZipPreviewModal po={currentPo} onClose={() => setShowZipPreview(false)} />
+      )}
     </div>
   );
 }

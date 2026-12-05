@@ -27,9 +27,19 @@ export function getPgPool(): Pool | null {
 async function migratePgConstraints(pgPool: Pool): Promise<void> {
   try {
     await pgPool.query(`
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_number TEXT;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_amount NUMERIC(12,2);
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'UNBILLED';
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563';
+
       ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_mail_provider_check;
       ALTER TABLE po_requests ADD CONSTRAINT po_requests_mail_provider_check
         CHECK (mail_provider IN ('gmail', 'titan', 'demo', 'manual'));
+
+      ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_payment_status_check;
+      ALTER TABLE po_requests ADD CONSTRAINT po_requests_payment_status_check
+        CHECK (payment_status IN ('UNBILLED', 'INVOICED', 'PAID'));
 
       ALTER TABLE po_documents DROP CONSTRAINT IF EXISTS po_documents_doc_type_check;
       ALTER TABLE po_documents ADD CONSTRAINT po_documents_doc_type_check

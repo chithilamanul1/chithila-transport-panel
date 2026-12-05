@@ -47,6 +47,8 @@ export async function POST(request: Request) {
     const fileCustomLabels = parseJsonArray<string | null>(formData.get("fileCustomLabels"));
     const includeStaged = formData.get("includeStaged") !== "false";
     const convertImagesToPdf = formData.get("convertToPdf") !== "false";
+    const cleanFileNames = formData.get("cleanFileNames") !== "false";
+    const mergeIntoSinglePdf = formData.get("mergeIntoSinglePdf") === "true";
 
     if (!poId) {
       return NextResponse.json({ error: "poId is required" }, { status: 400 });
@@ -84,6 +86,8 @@ export async function POST(request: Request) {
       poId: po.id,
       includeStaged,
       fallbackZipInputs: newZipInputs,
+      cleanFileNames,
+      mergeIntoSinglePdf,
       markSubmitted: false,
       actorName: user.full_name,
       notes: customNote,

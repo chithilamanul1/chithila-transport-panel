@@ -413,6 +413,26 @@ export function SettingsView({
               />
             </div>
 
+            {/* WhatsApp Alert Recipients */}
+            <div className="pt-4 border-t border-slate-200 space-y-2">
+              <label className="block text-xs font-bold text-slate-700">
+                WhatsApp PO Alert Numbers (Baileys Bridge)
+              </label>
+              <input
+                type="text"
+                value={settings.whatsapp_notify_numbers || "0775220563"}
+                onChange={(e) =>
+                  setSettings({ ...settings, whatsapp_notify_numbers: e.target.value })
+                }
+                placeholder="0775220563, 94711770186"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+              />
+              <p className="text-[11px] text-slate-500">
+                Comma-separated numbers that receive instant WhatsApp messages (with PO number,
+                requested date/time, and dashboard link) whenever a new PO email arrives.
+              </p>
+            </div>
+
             <button
               type="submit"
               disabled={saving}

@@ -46,6 +46,7 @@ const DEFAULT_SETTINGS: CompanySettings = {
   include_doc_list_in_email: true,
   ai_enabled: true,
   openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
+  whatsapp_notify_numbers: "0775220563",
   updated_at: new Date().toISOString(),
 };
 
@@ -132,6 +133,13 @@ function mapPgPoRow(row: Record<string, unknown>, docs: PODocumentRecord[] = [])
     ...(row as unknown as PORequestRecord),
     email_received_at: normalizePgDate(row.email_received_at),
     submitted_at: row.submitted_at ? normalizePgDate(row.submitted_at) : null,
+    paid_at: row.paid_at ? normalizePgDate(row.paid_at) : null,
+    invoice_amount:
+      row.invoice_amount !== null && row.invoice_amount !== undefined
+        ? Number(row.invoice_amount)
+        : null,
+    payment_status:
+      (row.payment_status as PORequestRecord["payment_status"]) || "UNBILLED",
     created_at: normalizePgDate(row.created_at),
     updated_at: normalizePgDate(row.updated_at),
     to_emails: Array.isArray(row.to_emails) ? (row.to_emails as string[]) : [],
@@ -1299,6 +1307,9 @@ export interface CreateManualPOInput {
   to_emails?: string[];
   cc_emails?: string[];
   email_subject?: string;
+  invoice_number?: string | null;
+  invoice_amount?: number | null;
+  payment_status?: "UNBILLED" | "INVOICED" | "PAID";
 }
 
 export async function createManualPORequest(
@@ -1315,6 +1326,10 @@ export async function createManualPORequest(
   }
 
   const now = new Date().toISOString();
+  const paymentStatus: PORequestRecord["payment_status"] =
+    input.payment_status ||
+    (input.invoice_number?.trim() || (input.invoice_amount ?? 0) > 0 ? "INVOICED" : "UNBILLED");
+
   const record: PORequestRecord = {
     id: crypto.randomUUID(),
     po_number: cleanPo,
@@ -1342,6 +1357,13 @@ export async function createManualPORequest(
     submitted_at: null,
     submitted_by: null,
     notes: input.notes?.trim() || null,
+    invoice_number: input.invoice_number?.trim() || null,
+    invoice_amount:
+      input.invoice_amount !== undefined && input.invoice_amount !== null && !Number.isNaN(input.invoice_amount)
+        ? Number(input.invoice_amount)
+        : null,
+    payment_status: paymentStatus,
+    paid_at: paymentStatus === "PAID" ? now : null,
     created_at: now,
     updated_at: now,
   };
@@ -1357,8 +1379,9 @@ export async function createManualPORequest(
     const res = await pg.query(
       `INSERT INTO po_requests (id, po_number, vendor, ref_no, cusdec_no, cusdec_close_on, vehicle_no, container_no,
         vehicle_size, seal_no, mail_provider, gmail_message_id, gmail_thread_id, rfc_message_id, email_subject,
-        from_email, to_emails, cc_emails, email_received_at, reminder_count, status, notes, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24)
+        from_email, to_emails, cc_emails, email_received_at, reminder_count, status, notes,
+        invoice_number, invoice_amount, payment_status, paid_at, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
        RETURNING *`,
       [
         record.id,
@@ -1383,6 +1406,10 @@ export async function createManualPORequest(
         record.reminder_count,
         record.status,
         record.notes,
+        record.invoice_number,
+        record.invoice_amount,
+        record.payment_status,
+        record.paid_at,
         record.created_at,
         record.updated_at,
       ]
@@ -1418,6 +1445,10 @@ export async function updatePORequestDetails(
       | "vendor"
       | "notes"
       | "from_email"
+      | "invoice_number"
+      | "invoice_amount"
+      | "payment_status"
+      | "paid_at"
     >
   >
 ): Promise<PORequestRecord | null> {
@@ -1425,6 +1456,17 @@ export async function updatePORequestDetails(
   if (!existing) return null;
 
   const now = new Date().toISOString();
+  const nextPaymentStatus =
+    patch.payment_status !== undefined ? patch.payment_status : existing.payment_status || "UNBILLED";
+  const nextPaidAt =
+    patch.paid_at !== undefined
+      ? patch.paid_at
+      : nextPaymentStatus === "PAID"
+        ? existing.paid_at || now
+        : patch.payment_status !== undefined
+          ? null
+          : existing.paid_at ?? null;
+
   const updateFields = {
     ...(patch.vendor !== undefined ? { vendor: patch.vendor.trim() || existing.vendor } : {}),
     ...(patch.vehicle_no !== undefined ? { vehicle_no: patch.vehicle_no.trim().toUpperCase() } : {}),
@@ -1436,6 +1478,20 @@ export async function updatePORequestDetails(
     ...(patch.seal_no !== undefined ? { seal_no: patch.seal_no.trim() } : {}),
     ...(patch.notes !== undefined ? { notes: patch.notes?.trim() || null } : {}),
     ...(patch.from_email !== undefined ? { from_email: patch.from_email.trim() } : {}),
+    ...(patch.invoice_number !== undefined
+      ? { invoice_number: patch.invoice_number?.trim() || null }
+      : {}),
+    ...(patch.invoice_amount !== undefined
+      ? {
+          invoice_amount:
+            patch.invoice_amount !== null && !Number.isNaN(Number(patch.invoice_amount))
+              ? Number(patch.invoice_amount)
+              : null,
+        }
+      : {}),
+    ...(patch.payment_status !== undefined
+      ? { payment_status: nextPaymentStatus, paid_at: nextPaidAt }
+      : {}),
     updated_at: now,
   };
 
@@ -1449,7 +1505,8 @@ export async function updatePORequestDetails(
   if (pg) {
     await pg.query(
       `UPDATE po_requests SET vendor=$1, vehicle_no=$2, ref_no=$3, cusdec_no=$4, cusdec_close_on=$5,
-       container_no=$6, vehicle_size=$7, seal_no=$8, notes=$9, from_email=$10, updated_at=$11 WHERE id=$12`,
+       container_no=$6, vehicle_size=$7, seal_no=$8, notes=$9, from_email=$10,
+       invoice_number=$11, invoice_amount=$12, payment_status=$13, paid_at=$14, updated_at=$15 WHERE id=$16`,
       [
         updateFields.vendor ?? existing.vendor,
         updateFields.vehicle_no ?? existing.vehicle_no,
@@ -1461,6 +1518,14 @@ export async function updatePORequestDetails(
         updateFields.seal_no ?? existing.seal_no,
         updateFields.notes !== undefined ? updateFields.notes : existing.notes,
         updateFields.from_email ?? existing.from_email,
+        updateFields.invoice_number !== undefined
+          ? updateFields.invoice_number
+          : existing.invoice_number ?? null,
+        updateFields.invoice_amount !== undefined
+          ? updateFields.invoice_amount
+          : existing.invoice_amount ?? null,
+        updateFields.payment_status ?? existing.payment_status ?? "UNBILLED",
+        updateFields.paid_at !== undefined ? updateFields.paid_at : existing.paid_at ?? null,
         now,
         poId,
       ]
@@ -1483,6 +1548,65 @@ export async function updatePORequestDetails(
       ...store.po_requests[idx],
       documents: store.po_documents.filter((d) => d.po_request_id === poId),
     };
+  });
+}
+
+export async function deletePORequest(poId: string): Promise<PORequestRecord | null> {
+  const existing = await getPORequestById(poId);
+  if (!existing) return null;
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await Promise.all([
+      mongo.collection("po_documents").deleteMany({ po_request_id: poId }),
+      mongo.collection("submission_logs").deleteMany({ po_request_id: poId }),
+      mongo
+        .collection("driver_daily_uploads")
+        .updateMany(
+          { matched_po_id: poId },
+          {
+            $set: {
+              matched_po_id: null,
+              matched_po_number: null,
+              match_reason: null,
+              status: "UNMATCHED",
+            },
+          }
+        ),
+      mongo.collection("po_requests").deleteOne({ id: poId }),
+    ]);
+    return existing;
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query("DELETE FROM po_requests WHERE id=$1", [poId]);
+    return existing;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { error } = await supabase.from("po_requests").delete().eq("id", poId);
+    if (error) throw new Error(error.message);
+    return existing;
+  }
+
+  return mutateLocalStore((store) => {
+    store.po_requests = store.po_requests.filter((p) => p.id !== poId);
+    store.po_documents = store.po_documents.filter((d) => d.po_request_id !== poId);
+    store.submission_logs = store.submission_logs.filter((l) => l.po_request_id !== poId);
+    store.driver_daily_uploads = store.driver_daily_uploads.map((u) =>
+      u.matched_po_id === poId
+        ? {
+            ...u,
+            matched_po_id: null,
+            matched_po_number: null,
+            match_reason: null,
+            status: "UNMATCHED",
+          }
+        : u
+    );
+    return existing;
   });
 }
 
@@ -1540,14 +1664,15 @@ export async function updateCompanySettings(
     const res = await pg.query(
       `INSERT INTO company_settings (id, company_name, signatory_name, signatory_title, phone_primary, phone_secondary,
         company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
-        ai_enabled, openrouter_model, updated_at)
-       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        ai_enabled, openrouter_model, whatsapp_notify_numbers, updated_at)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        ON CONFLICT (id) DO UPDATE SET
          company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
          phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
          titan_email=EXCLUDED.titan_email, website_url=EXCLUDED.website_url, office_address=EXCLUDED.office_address,
          logo_url=EXCLUDED.logo_url, accent_color=EXCLUDED.accent_color, include_doc_list_in_email=EXCLUDED.include_doc_list_in_email,
-         ai_enabled=EXCLUDED.ai_enabled, openrouter_model=EXCLUDED.openrouter_model, updated_at=EXCLUDED.updated_at
+         ai_enabled=EXCLUDED.ai_enabled, openrouter_model=EXCLUDED.openrouter_model,
+         whatsapp_notify_numbers=EXCLUDED.whatsapp_notify_numbers, updated_at=EXCLUDED.updated_at
        RETURNING *`,
       [
         merged.company_name,
@@ -1564,6 +1689,7 @@ export async function updateCompanySettings(
         merged.include_doc_list_in_email,
         merged.ai_enabled,
         merged.openrouter_model,
+        merged.whatsapp_notify_numbers || "0775220563",
         merged.updated_at,
       ]
     );

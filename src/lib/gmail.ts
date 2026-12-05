@@ -114,6 +114,8 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
   insertedCount: number;
   updatedReminders: number;
   skippedCount: number;
+  insertedPOs: PORequestRecord[];
+  reminderPOs: PORequestRecord[];
   error?: string;
 }> {
   const force = Boolean(options?.force);
@@ -125,6 +127,8 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       insertedCount: 0,
       updatedReminders: 0,
       skippedCount: 0,
+      insertedPOs: [],
+      reminderPOs: [],
     };
   }
 
@@ -146,6 +150,8 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
     let updatedReminders = 0;
     let skippedCount = 0;
     let scannedMessages = 0;
+    const insertedPOs: PORequestRecord[] = [];
+    const reminderPOs: PORequestRecord[] = [];
 
     for (const item of messages) {
       if (!item.id) continue;
@@ -208,9 +214,15 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
           is_reminder: isReminder,
         });
 
-        if (res.action === "inserted") insertedCount += 1;
-        else if (res.action === "updated_reminder") updatedReminders += 1;
-        else skippedCount += 1;
+        if (res.action === "inserted") {
+          insertedCount += 1;
+          insertedPOs.push(res.record);
+        } else if (res.action === "updated_reminder") {
+          updatedReminders += 1;
+          reminderPOs.push(res.record);
+        } else {
+          skippedCount += 1;
+        }
       }
     }
 
@@ -220,6 +232,8 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       insertedCount,
       updatedReminders,
       skippedCount,
+      insertedPOs,
+      reminderPOs,
     };
   } catch (err) {
     return {
@@ -228,6 +242,8 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       insertedCount: 0,
       updatedReminders: 0,
       skippedCount: 0,
+      insertedPOs: [],
+      reminderPOs: [],
       error: err instanceof Error ? err.message : "Gmail sync error",
     };
   }

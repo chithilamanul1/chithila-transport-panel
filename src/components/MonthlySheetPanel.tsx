@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   Link2,
+  PlusCircle,
   RefreshCw,
   Send,
   Sparkles,
@@ -34,6 +35,11 @@ export function MonthlySheetPanel({
   const [matching, setMatching] = useState(false);
   const [batchSending, setBatchSending] = useState(false);
   const [manualLinks, setManualLinks] = useState<Record<string, string>>({});
+  const [manualPoInputs, setManualPoInputs] = useState<Record<string, string>>({});
+  const [selectedScanIds, setSelectedScanIds] = useState<string[]>([]);
+  const [bulkPoTarget, setBulkPoTarget] = useState("");
+  const [bulkLinking, setBulkLinking] = useState(false);
+  const [linkingId, setLinkingId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
 
   const loadUploads = useCallback(async () => {
@@ -74,6 +80,7 @@ export function MonthlySheetPanel({
   }, [uploads, pos]);
 
   const openPos = useMemo(() => pos.filter((p) => p.status !== "SUBMITTED"), [pos]);
+  const submittedPos = useMemo(() => pos.filter((p) => p.status === "SUBMITTED"), [pos]);
   const readyPos = useMemo(() => {
     return pos.filter((p) => {
       const inMonth =
@@ -105,16 +112,66 @@ export function MonthlySheetPanel({
 
   async function handleManualLink(uploadId: string) {
     const poId = manualLinks[uploadId];
-    if (!poId) return;
-    const res = await fetch("/api/auto-match", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uploadId, poId }),
-    });
-    if (res.ok) {
+    const poNumber = (manualPoInputs[uploadId] || "").trim();
+    if (!poId && !poNumber) return;
+
+    setLinkingId(uploadId);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/auto-match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          poNumber ? { uploadId, poNumber } : { uploadId, poId }
+        ),
+      });
       const data = await res.json();
-      setBanner(`Linked daily scan to PO ${data.poNumber}.`);
+      if (!res.ok) {
+        setBanner(data.error || "Could not link scan to PO");
+        return;
+      }
+      setBanner(
+        data.createdNewPo
+          ? `Created manual PO ${data.poNumber} and linked daily scan!`
+          : `Linked daily scan to PO ${data.poNumber}.`
+      );
+      setManualPoInputs((prev) => ({ ...prev, [uploadId]: "" }));
+      setManualLinks((prev) => ({ ...prev, [uploadId]: "" }));
       await Promise.all([loadUploads(), onRefreshAll()]);
+    } finally {
+      setLinkingId(null);
+    }
+  }
+
+  async function handleBulkLink() {
+    const cleanPo = bulkPoTarget.trim();
+    if (!selectedScanIds.length || !cleanPo) return;
+    setBulkLinking(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/auto-match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uploadIds: selectedScanIds,
+          poNumber: cleanPo,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner(data.error || "Failed bulk linking scans");
+        return;
+      }
+      setBanner(
+        data.createdNewPo
+          ? `Created PO ${data.poNumber} and linked ${data.linkedCount} scan(s)!`
+          : `Linked ${data.linkedCount} scan(s) to PO ${data.poNumber}.`
+      );
+      setSelectedScanIds([]);
+      setBulkPoTarget("");
+      await Promise.all([loadUploads(), onRefreshAll()]);
+    } finally {
+      setBulkLinking(false);
     }
   }
 
@@ -172,8 +229,8 @@ export function MonthlySheetPanel({
             Daily Driver Scans &amp; End-of-Month PO Organizer
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Drivers scan documents day-to-day by Date &amp; Lorry. When Hayleys PO emails
-            arrive, Auto-Match links them into monthly PO packages for 1-click confirmation.
+            Drivers scan documents day-to-day by Date &amp; Lorry. Pick an existing PO or type a
+            new PO number directly to create &amp; attach scans immediately.
           </p>
         </div>
 
@@ -223,6 +280,41 @@ export function MonthlySheetPanel({
           </button>
         </div>
       </div>
+
+      {/* Bulk Link Selected Scans Bar */}
+      {selectedScanIds.length > 0 && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-bold text-indigo-900">
+            {selectedScanIds.length} scan(s) selected — enter an existing or new PO number to
+            create &amp; attach them together:
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={bulkPoTarget}
+              onChange={(e) => setBulkPoTarget(e.target.value)}
+              placeholder="PO Number (e.g. 6530011021)"
+              className="px-3 py-2 rounded-xl border border-indigo-300 bg-white text-xs font-bold text-slate-900 w-48"
+            />
+            <button
+              type="button"
+              disabled={bulkLinking || !bulkPoTarget.trim()}
+              onClick={handleBulkLink}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              {bulkLinking ? "Linking..." : "Create / Link to PO"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedScanIds([])}
+              className="px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-semibold text-indigo-800"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
 
       {banner && (
         <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold">
@@ -276,7 +368,7 @@ export function MonthlySheetPanel({
           <p className="font-bold text-slate-800 text-sm">No daily driver scans yet</p>
           <p className="text-xs text-slate-500">
             Drivers can scan daily Gate Passes, BOI Passes, and Highway Receipts by Date &amp;
-            Lorry from the <strong>Driver View</strong> (or click Load Demo Data).
+            Lorry from the <strong>Driver View</strong>.
           </p>
         </div>
       ) : (
@@ -299,39 +391,60 @@ export function MonthlySheetPanel({
                   const matchedPo = item.matched_po_id
                     ? pos.find((p) => p.id === item.matched_po_id)
                     : null;
+                  const isSelected = selectedScanIds.includes(item.id);
+                  const hasInput =
+                    Boolean(manualLinks[item.id]) ||
+                    Boolean((manualPoInputs[item.id] || "").trim());
 
                   return (
                     <div
                       key={item.id}
                       className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
                     >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
-                            <Truck className="w-3 h-3" />
-                            {item.vehicle_no}
-                          </span>
-                          <span className="font-bold text-slate-900">{item.driver_name}</span>
-                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
-                            {getDocTypeLabel(item.doc_type, item.custom_label)}
-                          </span>
-                          {item.matched_po_number ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
-                              Matched: PO {item.matched_po_number}
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {!matchedPo && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={(e) => {
+                              setSelectedScanIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, item.id]
+                                  : prev.filter((id) => id !== item.id)
+                              );
+                            }}
+                            className="mt-1 w-4 h-4 rounded border-slate-300 cursor-pointer"
+                            title="Select to bulk-link to a PO"
+                          />
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
+                              <Truck className="w-3 h-3" />
+                              {item.vehicle_no}
                             </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
-                              Waiting for PO
+                            <span className="font-bold text-slate-900">{item.driver_name}</span>
+                            <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                              {getDocTypeLabel(item.doc_type, item.custom_label)}
                             </span>
+                            {item.matched_po_number ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                                Matched: PO {item.matched_po_number}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
+                                Waiting for PO
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-slate-600 truncate">
+                            File: <strong>{item.file_name}</strong>
+                            {item.notes ? ` • "${item.notes}"` : ""}
+                          </div>
+                          {item.match_reason && (
+                            <div className="text-[11px] text-emerald-700">{item.match_reason}</div>
                           )}
                         </div>
-                        <div className="text-slate-600 truncate">
-                          File: <strong>{item.file_name}</strong>
-                          {item.notes ? ` • "${item.notes}"` : ""}
-                        </div>
-                        {item.match_reason && (
-                          <div className="text-[11px] text-emerald-700">{item.match_reason}</div>
-                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -348,43 +461,66 @@ export function MonthlySheetPanel({
                         {matchedPo ? (
                           <div className="flex items-center gap-2">
                             <StatusBadge status={matchedPo.status} />
-                            {matchedPo.status !== "SUBMITTED" && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenPoModal(matchedPo)}
-                                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
-                              >
-                                Confirm &amp; Send
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1.5">
-                            <select
-                              value={manualLinks[item.id] || ""}
-                              onChange={(e) =>
-                                setManualLinks((prev) => ({
-                                  ...prev,
-                                  [item.id]: e.target.value,
-                                }))
-                              }
-                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                            >
-                              <option value="">Link to PO...</option>
-                              {openPos.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  PO {p.po_number} ({p.vehicle_no})
-                                </option>
-                              ))}
-                            </select>
                             <button
                               type="button"
-                              disabled={!manualLinks[item.id]}
+                              onClick={() => onOpenPoModal(matchedPo)}
+                              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
+                            >
+                              {matchedPo.status === "SUBMITTED" ? "Open PO" : "Confirm & Send"}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(openPos.length > 0 || submittedPos.length > 0) && (
+                              <select
+                                value={manualLinks[item.id] || ""}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setManualLinks((prev) => ({ ...prev, [item.id]: val }));
+                                  if (val) {
+                                    setManualPoInputs((prev) => ({ ...prev, [item.id]: "" }));
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs max-w-44"
+                              >
+                                <option value="">Pick existing PO...</option>
+                                {openPos.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    PO {p.po_number} ({p.vehicle_no || "No Lorry"})
+                                  </option>
+                                ))}
+                                {submittedPos.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    [Submitted] PO {p.po_number}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <input
+                              type="text"
+                              value={manualPoInputs[item.id] || ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setManualPoInputs((prev) => ({ ...prev, [item.id]: val }));
+                                if (val.trim()) {
+                                  setManualLinks((prev) => ({ ...prev, [item.id]: "" }));
+                                }
+                              }}
+                              placeholder="Or type new PO #"
+                              className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                            />
+                            <button
+                              type="button"
+                              disabled={!hasInput || linkingId === item.id}
                               onClick={() => handleManualLink(item.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-blue-600 disabled:opacity-40 text-white font-bold flex items-center gap-1 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Link2 className="w-3.5 h-3.5" />
-                              Link
+                              {linkingId === item.id
+                                ? "Linking..."
+                                : (manualPoInputs[item.id] || "").trim()
+                                  ? "Create & Link"
+                                  : "Link"}
                             </button>
                           </div>
                         )}

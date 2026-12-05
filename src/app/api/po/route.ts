@@ -11,7 +11,7 @@ import {
   normalizeDocType,
   persistPoUploadedFiles,
 } from "@/lib/poFiles";
-import type { DocType, POStatus } from "@/lib/types";
+import type { DocType, POStatus, PaymentStatus } from "@/lib/types";
 
 export async function GET(request: Request) {
   const user = await getSessionUser();
@@ -71,12 +71,17 @@ export async function POST(request: Request) {
     let sealNo = "";
     let notes = "";
     let fromEmail = "";
+    let invoiceNumber = "";
+    let invoiceAmount: number | null = null;
+    let paymentStatus: PaymentStatus | undefined = undefined;
     let files: File[] = [];
     let defaultDocType: DocType = "INVOICE";
     let customLabel: string | null = null;
     let fileDocTypes: DocType[] = [];
     let fileCustomLabels: Array<string | null> = [];
     let convertToPdf = true;
+    let cleanFileNames = true;
+    let mergeIntoSinglePdf = false;
     let createZip = false;
     let markSubmitted = false;
 
@@ -93,11 +98,20 @@ export async function POST(request: Request) {
       sealNo = String(formData.get("sealNo") || formData.get("seal_no") || "");
       notes = String(formData.get("notes") || "");
       fromEmail = String(formData.get("fromEmail") || "");
+      invoiceNumber = String(formData.get("invoiceNumber") || "");
+      const amtRaw = String(formData.get("invoiceAmount") || "").trim();
+      if (amtRaw && !Number.isNaN(Number(amtRaw))) invoiceAmount = Number(amtRaw);
+      const payRaw = String(formData.get("paymentStatus") || "").trim();
+      if (["UNBILLED", "INVOICED", "PAID"].includes(payRaw)) {
+        paymentStatus = payRaw as PaymentStatus;
+      }
       defaultDocType = normalizeDocType(formData.get("docType"), "INVOICE");
       customLabel = String(formData.get("customLabel") || "").trim() || null;
       fileDocTypes = parseJsonArray<DocType>(formData.get("fileDocTypes"));
       fileCustomLabels = parseJsonArray<string | null>(formData.get("fileCustomLabels"));
       convertToPdf = formData.get("convertToPdf") !== "false";
+      cleanFileNames = formData.get("cleanFileNames") !== "false";
+      mergeIntoSinglePdf = formData.get("mergeIntoSinglePdf") === "true";
       createZip = formData.get("createZip") === "true";
       markSubmitted = formData.get("markSubmitted") === "true";
       files = formData
@@ -116,6 +130,14 @@ export async function POST(request: Request) {
       sealNo = String(body.sealNo || body.seal_no || "");
       notes = String(body.notes || "");
       fromEmail = String(body.fromEmail || "");
+      invoiceNumber = String(body.invoiceNumber || "");
+      if (body.invoiceAmount !== undefined && body.invoiceAmount !== null && body.invoiceAmount !== "") {
+        const n = Number(body.invoiceAmount);
+        if (!Number.isNaN(n)) invoiceAmount = n;
+      }
+      if (body.paymentStatus && ["UNBILLED", "INVOICED", "PAID"].includes(String(body.paymentStatus))) {
+        paymentStatus = String(body.paymentStatus) as PaymentStatus;
+      }
     }
 
     const cleanPo = poNumber.trim().replace(/^po[\s.:#-]*/i, "").trim();
@@ -143,6 +165,9 @@ export async function POST(request: Request) {
       seal_no: sealNo,
       notes,
       from_email: fromEmail,
+      invoice_number: invoiceNumber || null,
+      invoice_amount: invoiceAmount,
+      payment_status: paymentStatus,
     });
 
     let uploadedCount = 0;
@@ -174,6 +199,8 @@ export async function POST(request: Request) {
           poId: created.id,
           includeStaged: true,
           fallbackZipInputs: persisted.zipInputs,
+          cleanFileNames,
+          mergeIntoSinglePdf,
           markSubmitted,
           actorName: user.full_name,
           notes,

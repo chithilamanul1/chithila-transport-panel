@@ -29,6 +29,7 @@ const settingsSchema = z.object({
   include_doc_list_in_email: z.boolean().optional(),
   ai_enabled: z.boolean().optional(),
   openrouter_model: z.string().max(120).optional(),
+  whatsapp_notify_numbers: z.string().max(240).optional(),
 });
 
 export async function GET() {

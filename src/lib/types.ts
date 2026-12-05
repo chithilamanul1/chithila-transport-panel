@@ -29,6 +29,32 @@ export function getDocTypeLabel(docType: DocType, customLabel?: string | null): 
 export type UserRole = "ADMIN" | "DRIVER";
 export type MailProvider = "gmail" | "titan" | "demo" | "manual";
 export type POStatus = "PENDING" | "DOCS_STAGED" | "SUBMITTED" | "ERROR";
+export type PaymentStatus = "UNBILLED" | "INVOICED" | "PAID";
+
+export const CORE_CHECKLIST_DOC_TYPES: Array<{ value: DocType; shortLabel: string }> = [
+  { value: "INVOICE", shortLabel: "Invoice" },
+  { value: "TIME_SHEET", shortLabel: "Time Sheet" },
+  { value: "GATE_PASS", shortLabel: "Gate Pass" },
+  { value: "BOI_PASS", shortLabel: "BOI Pass" },
+  { value: "CUSDEC", shortLabel: "Cusdec" },
+];
+
+export function getPoDocChecklist(po: Pick<PORequestRecord, "documents">) {
+  const presentSet = new Set((po.documents || []).map((d) => d.doc_type));
+  const items = CORE_CHECKLIST_DOC_TYPES.map((item) => ({
+    docType: item.value,
+    label: item.shortLabel,
+    present: presentSet.has(item.value),
+  }));
+  const completedCount = items.filter((i) => i.present).length;
+  return {
+    items,
+    completedCount,
+    totalCount: items.length,
+    missingLabels: items.filter((i) => !i.present).map((i) => i.label),
+    isComplete: completedCount === items.length,
+  };
+}
 
 export interface PortalUser {
   id: string;
@@ -109,6 +135,11 @@ export interface PORequestRecord {
   submitted_by: string | null;
   notes: string | null;
 
+  invoice_number?: string | null;
+  invoice_amount?: number | null;
+  payment_status?: PaymentStatus;
+  paid_at?: string | null;
+
   created_at: string;
   updated_at: string;
   documents?: PODocumentRecord[];
@@ -130,6 +161,7 @@ export interface CompanySettings {
   include_doc_list_in_email: boolean;
   ai_enabled: boolean;
   openrouter_model: string;
+  whatsapp_notify_numbers?: string;
   updated_at: string;
 }
 

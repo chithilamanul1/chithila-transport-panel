@@ -25,6 +25,8 @@ export async function syncTitanInbox(): Promise<{
   insertedCount: number;
   updatedReminders: number;
   skippedCount: number;
+  insertedPOs: PORequestRecord[];
+  reminderPOs: PORequestRecord[];
 }> {
   if (!isTitanMailConfigured()) {
     return {
@@ -34,6 +36,8 @@ export async function syncTitanInbox(): Promise<{
       insertedCount: 0,
       updatedReminders: 0,
       skippedCount: 0,
+      insertedPOs: [],
+      reminderPOs: [],
     };
   }
 
@@ -53,6 +57,8 @@ export async function syncTitanInbox(): Promise<{
   let insertedCount = 0;
   let updatedReminders = 0;
   let skippedCount = 0;
+  const insertedPOs: PORequestRecord[] = [];
+  const reminderPOs: PORequestRecord[] = [];
 
   try {
     await client.connect();
@@ -109,9 +115,15 @@ export async function syncTitanInbox(): Promise<{
             email_received_at: receivedAt,
             is_reminder: isReminder,
           });
-          if (res.action === "inserted") insertedCount += 1;
-          else if (res.action === "updated_reminder") updatedReminders += 1;
-          else skippedCount += 1;
+          if (res.action === "inserted") {
+            insertedCount += 1;
+            insertedPOs.push(res.record);
+          } else if (res.action === "updated_reminder") {
+            updatedReminders += 1;
+            reminderPOs.push(res.record);
+          } else {
+            skippedCount += 1;
+          }
         }
       }
     } finally {
@@ -128,6 +140,8 @@ export async function syncTitanInbox(): Promise<{
     insertedCount,
     updatedReminders,
     skippedCount,
+    insertedPOs,
+    reminderPOs,
   };
 }
 
