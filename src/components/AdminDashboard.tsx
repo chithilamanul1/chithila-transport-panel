@@ -11,6 +11,7 @@ import {
   FileCheck2,
   LogOut,
   Mail,
+  PlusCircle,
   RefreshCw,
   Search,
   Settings,
@@ -20,8 +21,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getDocTypeLabel, type PORequestRecord, type PublicPortalUser } from "@/lib/types";
+import { AddManualPOModal } from "./AddManualPOModal";
 import { DriversPanel } from "./DriversPanel";
 import { ImportPastZipsModal } from "./ImportPastZipsModal";
 import { InstallAppButton } from "./InstallAppButton";
@@ -46,10 +48,20 @@ export function AdminDashboard({
   const [pos, setPos] = useState<PORequestRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [autoPollEnabled, setAutoPollEnabled] = useState(true);
+  const [liveGmailStatus, setLiveGmailStatus] = useState<{
+    connectedEmail: string | null;
+    lastCheckedAt: string | null;
+    error?: string | null;
+  }>({ connectedEmail: null, lastCheckedAt: null, error: null });
   const [seeding, setSeeding] = useState(false);
+  const [zippingPoId, setZippingPoId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [selectedPo, setSelectedPo] = useState<PORequestRecord | null>(null);
+  const [showAddManualPo, setShowAddManualPo] = useState(false);
   const [showImportZips, setShowImportZips] = useState(false);
+
+  const syncInFlightRef = useRef(false);
 
   const fetchPOs = useCallback(async () => {
     setLoading(true);
@@ -75,11 +87,68 @@ export function AdminDashboard({
     return () => clearTimeout(timer);
   }, [fetchPOs]);
 
+  const runPollSync = useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+
+    syncInFlightRef.current = true;
+    try {
+      const res = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ background: true, force: false }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const g = data.gmail || {};
+      const newCount = g.insertedCount || 0;
+      const remCount = g.updatedReminders || 0;
+
+      setLiveGmailStatus({
+        connectedEmail: g.connectedEmail || null,
+        lastCheckedAt: data.syncedAt || new Date().toISOString(),
+        error: g.error || null,
+      });
+
+      if (newCount > 0 || remCount > 0) {
+        setBanner(
+          `New Gmail PO update: ${newCount} new PO(s), ${remCount} reminder update(s) loaded.`
+        );
+        await fetchPOs();
+      }
+    } catch {
+      // Silent background poll failure; manual sync surfaces full details
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, [fetchPOs]);
+
+  // Ping Gmail every 10 seconds for new PO emails
+  useEffect(() => {
+    if (!autoPollEnabled) return;
+    const initialTimer = setTimeout(() => {
+      void runPollSync();
+    }, 300);
+    const interval = setInterval(() => {
+      void runPollSync();
+    }, 10_000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
+  }, [autoPollEnabled, runPollSync]);
+
   async function handleSyncMail() {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setSyncing(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/sync", { method: "POST" });
+      const res = await fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true, background: false }),
+      });
       const data = await res.json();
       if (!res.ok) {
         setBanner(data.error || "Sync failed");
@@ -89,12 +158,52 @@ export function AdminDashboard({
       const t = data.titan || {};
       const totalNew = (g.insertedCount || 0) + (t.insertedCount || 0);
       const totalRem = (g.updatedReminders || 0) + (t.updatedReminders || 0);
+
+      setLiveGmailStatus({
+        connectedEmail: g.connectedEmail || null,
+        lastCheckedAt: data.syncedAt || new Date().toISOString(),
+        error: g.error || null,
+      });
+
+      const gmailLabel = g.error
+        ? `error: ${g.error}`
+        : g.connectedEmail || "not connected (connect in Settings)";
+      const titanLabel = t.error
+        ? `error: ${t.error}`
+        : t.enabled
+          ? t.email
+          : "disabled";
+
       setBanner(
-        `Mail Sync complete — New POs: ${totalNew}, Reminder updates: ${totalRem} (Gmail: ${g.connectedEmail || "not connected"}, Titan: ${t.enabled ? t.email : "disabled"}).`
+        `Mail Sync complete — New POs: ${totalNew}, Reminder updates: ${totalRem} (Gmail: ${gmailLabel}, Titan: ${titanLabel}).`
       );
       await fetchPOs();
     } finally {
       setSyncing(false);
+      syncInFlightRef.current = false;
+    }
+  }
+
+  async function handleQuickMakeZip(po: PORequestRecord) {
+    setZippingPoId(po.id);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/po/${po.id}/zip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markSubmitted: false }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBanner(data.error || `Failed to create ZIP for PO ${po.po_number}`);
+        return;
+      }
+      setBanner(
+        `Created ${data.zipFilename} (${data.includedFiles?.length || 0} file(s)). Click Download ZIP on PO ${po.po_number}.`
+      );
+      await fetchPOs();
+    } finally {
+      setZippingPoId(null);
     }
   }
 
@@ -173,6 +282,36 @@ export function AdminDashboard({
                 {seeding ? "Seeding..." : "Load Demo Data"}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setAutoPollEnabled((v) => !v)}
+              title={
+                liveGmailStatus.error
+                  ? `Gmail error: ${liveGmailStatus.error}`
+                  : liveGmailStatus.connectedEmail
+                    ? `Polling ${liveGmailStatus.connectedEmail} every 10s`
+                    : "Gmail not connected yet — authorize in Settings"
+              }
+              className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
+                autoPollEnabled
+                  ? liveGmailStatus.connectedEmail
+                    ? "bg-emerald-950/60 border-emerald-700 text-emerald-200"
+                    : "bg-amber-950/50 border-amber-700 text-amber-200"
+                  : "bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  autoPollEnabled
+                    ? liveGmailStatus.connectedEmail
+                      ? "bg-emerald-400 animate-pulse"
+                      : "bg-amber-400"
+                    : "bg-slate-500"
+                }`}
+              />
+              {autoPollEnabled ? "Live Mail 10s" : "Auto-Sync Paused"}
+            </button>
 
             <button
               type="button"
@@ -271,10 +410,25 @@ export function AdminDashboard({
             <button
               type="button"
               onClick={() => setBanner(null)}
-              className="text-xs font-bold text-blue-700 hover:underline"
+              className="text-xs font-bold text-blue-700 hover:underline shrink-0"
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {liveGmailStatus.lastCheckedAt && !liveGmailStatus.connectedEmail && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Gmail auto-sync is waiting for OAuth authorization on this server. Connect{" "}
+              <strong>chithilatransport01@gmail.com</strong> in Settings to receive Hayleys PO emails automatically every 10 seconds.
+            </span>
+            <Link
+              href="/settings"
+              className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold shrink-0"
+            >
+              Connect Gmail in Settings
+            </Link>
           </div>
         )}
 
@@ -358,6 +512,14 @@ export function AdminDashboard({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowAddManualPo(true)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  Add Manual PO
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowImportZips(true)}
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5 cursor-pointer"
                 >
@@ -390,8 +552,8 @@ export function AdminDashboard({
                   <p className="font-bold text-slate-800">No POs in this tab</p>
                   <p className="text-xs text-slate-500 mt-1">
                     {demoMode
-                      ? 'Click "Load Demo Data" or sync Gmail/Titan to load POs.'
-                      : 'Click "Sync Gmail / Titan Now" in the top bar to fetch live Hayleys / Advantis PO emails.'}
+                      ? 'Click "Load Demo Data", "Add Manual PO", or sync Gmail/Titan to load POs.'
+                      : 'Click "Add Manual PO" or "Sync Gmail / Titan Now" to fetch live Hayleys / Advantis PO emails.'}
                   </p>
                 </div>
               </div>
@@ -399,6 +561,7 @@ export function AdminDashboard({
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {displayedList.map((po) => {
                   const docs = po.documents || [];
+                  const isZippingThis = zippingPoId === po.id;
                   return (
                     <div
                       key={po.id}
@@ -414,6 +577,11 @@ export function AdminDashboard({
                               <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-xs font-bold">
                                 {po.vehicle_no || "N/A"}
                               </span>
+                              {po.mail_provider === "manual" && (
+                                <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold">
+                                  Manual
+                                </span>
+                              )}
                             </div>
                           </div>
                           <StatusBadge status={po.status} reminderCount={po.reminder_count} />
@@ -442,7 +610,7 @@ export function AdminDashboard({
                             </span>
                           </div>
                           <div>
-                            <span className="text-slate-500 block">Email Date</span>
+                            <span className="text-slate-500 block">Email / Entry Date</span>
                             <span className="font-semibold text-slate-800">
                               {new Date(po.email_received_at).toLocaleDateString()}
                             </span>
@@ -463,27 +631,42 @@ export function AdminDashboard({
                         )}
                       </div>
 
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                        {po.status === "SUBMITTED" && po.zip_url ? (
+                      <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                        {po.zip_url && (
                           <a
                             href={`${po.zip_url}${po.zip_url.includes("?") ? "&" : "?"}download=1`}
-                            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                            className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
                           >
                             <Download className="w-4 h-4" />
                             {po.zip_filename || `Po ${po.po_number}.zip`}
                           </a>
-                        ) : (
+                        )}
+
+                        {po.status !== "SUBMITTED" && docs.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => setSelectedPo(po)}
-                            className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                            disabled={isZippingThis}
+                            onClick={() => handleQuickMakeZip(po)}
+                            className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                            title={`Create Po ${po.po_number}.zip`}
                           >
-                            <Upload className="w-4 h-4" />
-                            {docs.length > 0
-                              ? `Review (${docs.length}) & Reply All`
-                              : "Upload & Reply All"}
+                            <Archive className="w-4 h-4" />
+                            {isZippingThis ? "Zipping..." : po.zip_url ? "Re-ZIP" : "Make ZIP"}
                           </button>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPo(po)}
+                          className="flex-1 py-2.5 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Upload className="w-4 h-4" />
+                          {po.status === "SUBMITTED"
+                            ? "Files / Re-ZIP"
+                            : docs.length > 0
+                              ? `Files (${docs.length}) & Dispatch`
+                              : "Add Files / ZIP"}
+                        </button>
                       </div>
                     </div>
                   );
@@ -498,8 +681,22 @@ export function AdminDashboard({
         <UploadDispatchModal
           key={selectedPo.id}
           po={selectedPo}
+          demoMode={demoMode}
           onClose={() => setSelectedPo(null)}
           onUpdated={fetchPOs}
+        />
+      )}
+
+      {showAddManualPo && (
+        <AddManualPOModal
+          onClose={() => setShowAddManualPo(false)}
+          onCreated={async (createdPo, openDispatchModal) => {
+            await fetchPOs();
+            if (openDispatchModal) {
+              setSelectedPo(createdPo);
+            }
+          }}
+          onOpenExistingPo={(existing) => setSelectedPo(existing)}
         />
       )}
 

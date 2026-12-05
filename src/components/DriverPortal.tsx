@@ -43,6 +43,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
   const [vehicleNo, setVehicleNo] = useState(user.assigned_vehicle || "");
   const [dailyDocType, setDailyDocType] = useState<DocType>("GATE_PASS");
   const [dailyCustomLabel, setDailyCustomLabel] = useState("");
+  const [dailyPoNumber, setDailyPoNumber] = useState("");
   const [dailyFiles, setDailyFiles] = useState<File[]>([]);
   const [dailyNotes, setDailyNotes] = useState("");
   const [convertToPdf, setConvertToPdf] = useState(true);
@@ -154,6 +155,9 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
       if (dailyDocType === "OTHER" && dailyCustomLabel.trim()) {
         fd.set("customLabel", dailyCustomLabel.trim());
       }
+      if (dailyPoNumber.trim()) {
+        fd.set("poNumber", dailyPoNumber.trim());
+      }
       if (dailyNotes.trim()) fd.set("notes", dailyNotes.trim());
       fd.set("convertToPdf", String(convertToPdf));
       for (const f of dailyFiles) {
@@ -175,6 +179,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
       setDailyFiles([]);
       setDailyNotes("");
       setDailyCustomLabel("");
+      setDailyPoNumber("");
       setDailyFeedback({
         type: "ok",
         text: `Converted & saved ${data.uploads?.length || 1} PDF(s) for ${tripDate}.${matchedText}`,
@@ -419,6 +424,15 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
                     value={dailyCustomLabel}
                     onChange={(e) => setDailyCustomLabel(e.target.value)}
                     className="mt-2 w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                )}
+                {dailyDocType === "INVOICE" && (
+                  <input
+                    type="text"
+                    placeholder="PO Number on Invoice (optional — auto-detected if readable)"
+                    value={dailyPoNumber}
+                    onChange={(e) => setDailyPoNumber(e.target.value)}
+                    className="mt-2 w-full px-3 py-2 rounded-xl border border-blue-300 bg-blue-50/40 text-sm font-semibold"
                   />
                 )}
               </div>

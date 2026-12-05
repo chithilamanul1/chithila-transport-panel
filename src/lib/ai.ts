@@ -16,6 +16,8 @@ const VALID_DOC_TYPES: DocType[] = [
   "CUSDEC",
   "POD",
   "SEAL_PHOTO",
+  "INVOICE",
+  "TIME_SHEET",
   "OTHER",
 ];
 
@@ -66,6 +68,8 @@ function deterministicFallback(
   else if (/boi/.test(combined)) detectedDocType = "BOI_PASS";
   else if (/highway|toll|expressway/.test(combined)) detectedDocType = "HIGHWAY_PASS";
   else if (/cusdec|customs/.test(combined)) detectedDocType = "CUSDEC";
+  else if (/invoice|tax\s*inv|\binv[\s._#-]*\d|\binv\b/.test(combined)) detectedDocType = "INVOICE";
+  else if (/time\s*sheet|timesheet/.test(combined)) detectedDocType = "TIME_SHEET";
   else if (/pod|delivery|dispatch/.test(combined)) detectedDocType = "POD";
   else if (/seal|container/.test(combined)) detectedDocType = "SEAL_PHOTO";
 
@@ -116,7 +120,7 @@ export async function analyzeMessageWithAI(params: {
     "You are an operations assistant for Chithila Transport Services in Sri Lanka.",
     "Given a WhatsApp message or driver note plus filenames and a list of open Hayleys/Advantis POs,",
     "return ONLY strict JSON with keys:",
-    '{"matchedPoNumber": string|null, "confidence": number (0..1), "detectedDocType": "GATE_PASS"|"BOI_PASS"|"HIGHWAY_PASS"|"CUSDEC"|"POD"|"SEAL_PHOTO"|"OTHER", "reason": string}',
+    '{"matchedPoNumber": string|null, "confidence": number (0..1), "detectedDocType": "GATE_PASS"|"BOI_PASS"|"HIGHWAY_PASS"|"CUSDEC"|"POD"|"SEAL_PHOTO"|"INVOICE"|"TIME_SHEET"|"OTHER", "reason": string}',
     "Match PO numbers, lorry numbers (e.g. DAC-1694, 41-4239), Ref Nos, or Cusdec Nos even if written casually in English or Sinhala/Singlish.",
   ].join(" ");
 

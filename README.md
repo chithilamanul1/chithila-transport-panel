@@ -18,7 +18,7 @@ npm run dev
 ```
 
 1. Open `http://localhost:3000/login`
-2. Sign in as **Office / Admin**: username `admin`, PIN `2580`
+2. Sign in as **Office / Admin**: username `admin`, PIN `0000`
 3. Click **Load Demo Data** in the top bar:
    - Seeds sample Hayleys POs (`6530010674`, `6530010672` on `DAC-1694` with `2nd Reminder`, plus `6530010932` and `6530010525` on `41-4239`).
    - Creates sample driver accounts: `kasun` (PIN `1111`, lorry `41-4239`) and `nimal` (PIN `2222`, lorry `DAC-1694`).

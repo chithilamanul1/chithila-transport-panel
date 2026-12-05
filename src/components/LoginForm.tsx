@@ -164,7 +164,7 @@ export function LoginForm({ demoMode }: { demoMode: boolean }) {
                 {mode === "ADMIN" ? (
                   <span>
                     Demo admin: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">admin</code> / PIN{" "}
-                    <code className="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">2580</code>
+                    <code className="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">0000</code>
                   </span>
                 ) : (
                   <span>

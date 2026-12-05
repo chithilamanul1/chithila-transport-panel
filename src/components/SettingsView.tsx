@@ -461,11 +461,8 @@ export function SettingsView({
                         className="w-36 h-auto object-contain mb-2"
                       />
                     )}
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-800">
-                      Free Zone &amp; Container Logistics
-                    </div>
-                    <div className="text-[9px] text-slate-500 mt-0.5">
-                      BOI &bull; Customs &bull; Islandwide Fleet
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                      Transport Services
                     </div>
                   </div>
 

@@ -8,6 +8,7 @@ import {
   getPORequestByNumber,
   listPORequests,
 } from "@/lib/db";
+import { extractPoFromDocument } from "@/lib/invoiceExtractor";
 import { saveStoredFile } from "@/lib/storage";
 
 /**
@@ -50,13 +51,37 @@ export async function POST(request: Request) {
       aiEnabled: settings.ai_enabled,
     });
 
-    const targetPoNumber = explicitPoNumber || aiResult.matchedPoNumber;
+    let targetPoNumber = explicitPoNumber || aiResult.matchedPoNumber;
+    const fileBuffers: Array<{ file: File; buffer: Buffer }> = [];
+    for (const file of files) {
+      fileBuffers.push({ file, buffer: Buffer.from(await file.arrayBuffer()) });
+    }
+
+    if (!targetPoNumber && fileBuffers.length > 0) {
+      for (const item of fileBuffers) {
+        const extracted = await extractPoFromDocument({
+          fileName: item.file.name,
+          mimeType: item.file.type || "application/octet-stream",
+          buffer: item.buffer,
+          openPOs,
+          model: settings.openrouter_model,
+          aiEnabled: settings.ai_enabled,
+        });
+        if (extracted.poNumber) {
+          targetPoNumber = extracted.poNumber;
+          if (extracted.detectedDocType && aiResult.detectedDocType === "OTHER") {
+            aiResult.detectedDocType = extracted.detectedDocType;
+          }
+          break;
+        }
+      }
+    }
+
     const matchedPo = targetPoNumber ? await getPORequestByNumber(targetPoNumber) : null;
 
     let attachedCount = 0;
-    if (matchedPo && files.length > 0) {
-      for (const file of files) {
-        const buffer = Buffer.from(await file.arrayBuffer());
+    if (matchedPo && fileBuffers.length > 0) {
+      for (const { file, buffer } of fileBuffers) {
         const stored = await saveStoredFile({
           folder: "uploads",
           poNumber: matchedPo.po_number,

@@ -45,6 +45,68 @@ function matchHeaderColumn(headerText: string): keyof ParsedPORow | null {
   return null;
 }
 
+function parsePlainTextPOTable(text: string): ParsedPORow[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+
+  const results: ParsedPORow[] = [];
+  const seen = new Set<string>();
+  let columnMap: Partial<Record<number, keyof ParsedPORow>> = {};
+  let delimiter: RegExp | null = null;
+  let foundHeader = false;
+
+  for (const line of lines) {
+    if (!foundHeader) {
+      const delim = line.includes("\t") ? /\t+/ : line.includes("|") ? /\s*\|\s*/ : null;
+      if (!delim) continue;
+      const cells = line.split(delim).map((c) => c.trim()).filter((_, idx, arr) => !(line.startsWith("|") && idx === 0) && !(line.endsWith("|") && idx === arr.length - 1));
+      const candidateMap: Partial<Record<number, keyof ParsedPORow>> = {};
+      let matchedCount = 0;
+      cells.forEach((cell, idx) => {
+        const matched = matchHeaderColumn(cell);
+        if (matched) {
+          candidateMap[idx] = matched;
+          matchedCount += 1;
+        }
+      });
+      if (matchedCount >= 3 && Object.values(candidateMap).includes("po_number")) {
+        columnMap = candidateMap;
+        delimiter = delim;
+        foundHeader = true;
+      }
+      continue;
+    }
+
+    if (!delimiter || /^[-|+:\s]+$/.test(line)) continue;
+    const cells = line.split(delimiter).map((c) => cleanCell(c)).filter((_, idx, arr) => !(line.startsWith("|") && idx === 0) && !(line.endsWith("|") && idx === arr.length - 1));
+    const rowData: ParsedPORow = {
+      po_number: "",
+      vendor: "CHITHILA TRANSPORT",
+      ref_no: "",
+      cusdec_no: "",
+      cusdec_close_on: "",
+      vehicle_no: "",
+      container_no: "",
+      vehicle_size: "",
+      seal_no: "",
+    };
+    cells.forEach((val, idx) => {
+      const key = columnMap[idx];
+      if (key && val) rowData[key] = val;
+    });
+    const poClean = rowData.po_number.replace(/\s+/g, "");
+    if (!poClean || !/\d{5,}/.test(poClean) || seen.has(poClean)) continue;
+    seen.add(poClean);
+    rowData.po_number = poClean;
+    results.push(rowData);
+  }
+
+  return results;
+}
+
 /**
  * Extracts all PO rows from an Advantis / Hayleys HTML email body.
  * Works for initial reports AND quoted reminder replies ("2nd Reminder!!!!").
@@ -57,7 +119,10 @@ export function parseAdvantisEmailHtml(html: string): ParsedPORow[] {
   const seenPoNumbers = new Set<string>();
 
   $("table").each((_, tableEl) => {
-    const rows = $(tableEl).find("tr");
+    const directRows = $(tableEl)
+      .children("tr")
+      .add($(tableEl).children("thead, tbody, tfoot").children("tr"));
+    const rows = directRows.length >= 2 ? directRows : $(tableEl).find("tr");
     if (rows.length < 2) return;
 
     let columnMap: Partial<Record<number, keyof ParsedPORow>> = {};
@@ -66,11 +131,12 @@ export function parseAdvantisEmailHtml(html: string): ParsedPORow[] {
     // Locate the header row inside this table
     rows.each((rowIdx, rowEl) => {
       if (headerRowIndex !== -1) return;
-      const cells = $(rowEl).find("th, td");
+      const cells = $(rowEl).children("th, td");
+      const targetCells = cells.length ? cells : $(rowEl).find("th, td");
       const candidateMap: Partial<Record<number, keyof ParsedPORow>> = {};
       let matchedCount = 0;
 
-      cells.each((colIdx, cellEl) => {
+      targetCells.each((colIdx, cellEl) => {
         const matched = matchHeaderColumn($(cellEl).text());
         if (matched) {
           candidateMap[colIdx] = matched;
@@ -89,7 +155,8 @@ export function parseAdvantisEmailHtml(html: string): ParsedPORow[] {
     // Extract every data row below the matched header
     rows.each((rowIdx, rowEl) => {
       if (rowIdx <= headerRowIndex) return;
-      const cells = $(rowEl).find("td, th");
+      const directCells = $(rowEl).children("td, th");
+      const cells = directCells.length ? directCells : $(rowEl).find("td, th");
       if (cells.length < 3) return;
 
       const rowData: ParsedPORow = {
@@ -121,6 +188,10 @@ export function parseAdvantisEmailHtml(html: string): ParsedPORow[] {
       results.push(rowData);
     });
   });
+
+  if (results.length === 0) {
+    return parsePlainTextPOTable($("pre").text() || $.text());
+  }
 
   return results;
 }

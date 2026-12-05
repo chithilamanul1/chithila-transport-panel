@@ -59,7 +59,7 @@ export async function authenticateUser(
 
   // Check environment-configured Admin account first
   const envAdminUser = (process.env.ADMIN_USERNAME || "admin").trim().toLowerCase();
-  const envAdminPin = (process.env.ADMIN_PIN || "2580").trim();
+  const envAdminPin = (process.env.ADMIN_PIN || "0000").trim();
 
   if (cleanUser === envAdminUser && cleanPin === envAdminPin) {
     return {

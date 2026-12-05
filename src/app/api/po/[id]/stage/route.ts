@@ -1,18 +1,19 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { addPODocument, getPORequestById, removePODocument } from "@/lib/db";
+import { getPORequestById, removePODocument } from "@/lib/db";
 import { sendDiscordAlert } from "@/lib/notify";
-import { imagesToPdfBuffer, isImageFile } from "@/lib/pdf";
-import { deleteStoredFile, saveStoredFile } from "@/lib/storage";
-import { DOC_TYPES, type DocType } from "@/lib/types";
+import { normalizeDocType, persistPoUploadedFiles } from "@/lib/poFiles";
+import { deleteStoredFile } from "@/lib/storage";
+import type { DocType } from "@/lib/types";
 
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
-const ALLOWED_MIME_PREFIXES = ["application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp"];
-
-function isAllowedFile(file: File): boolean {
-  if (ALLOWED_MIME_PREFIXES.includes(file.type.toLowerCase())) return true;
-  const lower = file.name.toLowerCase();
-  return /\.(pdf|jpe?g|png|webp)$/i.test(lower);
+function parseJsonArray<T>(raw: FormDataEntryValue | null): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function POST(
@@ -32,11 +33,10 @@ export async function POST(
 
   try {
     const formData = await request.formData();
-    const docTypeRaw = String(formData.get("docType") || "OTHER");
-    const docType: DocType = DOC_TYPES.some((d) => d.value === docTypeRaw)
-      ? (docTypeRaw as DocType)
-      : "OTHER";
+    const docType = normalizeDocType(formData.get("docType"), "OTHER");
     const customLabel = String(formData.get("customLabel") || "").trim() || null;
+    const fileDocTypes = parseJsonArray<DocType>(formData.get("fileDocTypes"));
+    const fileCustomLabels = parseJsonArray<string | null>(formData.get("fileCustomLabels"));
     const notes = String(formData.get("notes") || "").trim();
     const convertToPdf = formData.get("convertToPdf") === "true";
 
@@ -45,85 +45,25 @@ export async function POST(
       .filter((entry): entry is File => entry instanceof File && entry.size > 0);
 
     if (!files.length) {
-      return NextResponse.json({ error: "Please attach at least one PDF or photo." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Please attach at least one PDF or photo." },
+        { status: 400 }
+      );
     }
 
-    const uploaded = [];
-    const imagePages: Array<{ buffer: Buffer; mimeType: string; fileName: string }> = [];
-
-    for (const file of files) {
-      if (!isAllowedFile(file)) {
-        return NextResponse.json(
-          { error: `Unsupported file type "${file.name}". Only PDF, JPEG, PNG, and WebP are allowed.` },
-          { status: 400 }
-        );
-      }
-      if (file.size > MAX_FILE_BYTES) {
-        return NextResponse.json(
-          { error: `File "${file.name}" exceeds the 25MB limit.` },
-          { status: 400 }
-        );
-      }
-
-      const buffer = Buffer.from(await file.arrayBuffer());
-      const mime = file.type || "application/octet-stream";
-
-      if (convertToPdf && isImageFile(mime, file.name)) {
-        imagePages.push({ buffer, mimeType: mime, fileName: file.name });
-        continue;
-      }
-
-      const stored = await saveStoredFile({
-        folder: "uploads",
-        poNumber: po.po_number,
-        fileName: file.name,
-        buffer,
-        contentType: mime,
-      });
-
-      const docRecord = await addPODocument({
-        po_request_id: po.id,
-        doc_type: docType,
-        custom_label: customLabel,
-        file_name: file.name,
-        mime_type: mime,
-        file_size: file.size,
-        storage_path: stored.storagePath,
-        file_url: stored.fileUrl,
-        source: user.role === "DRIVER" ? "DRIVER_PORTAL" : "ADMIN_PORTAL",
-        uploaded_by_id: user.id === "env-admin" ? null : user.id,
-        uploaded_by_name: user.full_name,
-        notes,
-      });
-      uploaded.push(docRecord);
-    }
-
-    if (imagePages.length > 0) {
-      const pdfBuffer = await imagesToPdfBuffer(imagePages);
-      const pdfName = `Scan_PO_${po.po_number}_${docType}_${Date.now().toString().slice(-5)}.pdf`;
-      const stored = await saveStoredFile({
-        folder: "uploads",
-        poNumber: po.po_number,
-        fileName: pdfName,
-        buffer: pdfBuffer,
-        contentType: "application/pdf",
-      });
-      const docRecord = await addPODocument({
-        po_request_id: po.id,
-        doc_type: docType,
-        custom_label: customLabel,
-        file_name: pdfName,
-        mime_type: "application/pdf",
-        file_size: pdfBuffer.length,
-        storage_path: stored.storagePath,
-        file_url: stored.fileUrl,
-        source: user.role === "DRIVER" ? "DRIVER_PORTAL" : "ADMIN_PORTAL",
-        uploaded_by_id: user.id === "env-admin" ? null : user.id,
-        uploaded_by_name: user.full_name,
-        notes,
-      });
-      uploaded.push(docRecord);
-    }
+    const { uploaded } = await persistPoUploadedFiles({
+      po,
+      files,
+      defaultDocType: docType,
+      customLabel,
+      fileDocTypes,
+      fileCustomLabels,
+      notes,
+      convertToPdf,
+      source: user.role === "DRIVER" ? "DRIVER_PORTAL" : "ADMIN_PORTAL",
+      uploadedById: user.id === "env-admin" ? null : user.id,
+      uploadedByName: user.full_name,
+    });
 
     const updatedPo = await getPORequestById(po.id);
     await sendDiscordAlert({
@@ -137,10 +77,10 @@ export async function POST(
     });
     return NextResponse.json({ ok: true, uploaded, po: updatedPo });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Upload failed" },
-      { status: 500 }
-    );
+    const message = err instanceof Error ? err.message : "Upload failed";
+    const status =
+      message.includes("Unsupported file type") || message.includes("exceeds the 25MB") ? 400 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }
 

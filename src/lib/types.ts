@@ -12,6 +12,8 @@ export const DOC_TYPES = [
   { value: "CUSDEC", label: "Cusdec", hint: "Sri Lanka Customs Declaration" },
   { value: "POD", label: "Delivery Note / POD", hint: "Signed Proof of Delivery / Dispatch Note" },
   { value: "SEAL_PHOTO", label: "Seal / Container Photo", hint: "Lorry / Container Seal Photo" },
+  { value: "INVOICE", label: "Invoice", hint: "Transport Invoice (PO Number on Invoice)" },
+  { value: "TIME_SHEET", label: "Time Sheet", hint: "Driver / Trip Time Sheet" },
   { value: "OTHER", label: "Other Document", hint: "Any supporting transport document" },
 ] as const;
 
@@ -25,7 +27,7 @@ export function getDocTypeLabel(docType: DocType, customLabel?: string | null): 
 }
 
 export type UserRole = "ADMIN" | "DRIVER";
-export type MailProvider = "gmail" | "titan" | "demo";
+export type MailProvider = "gmail" | "titan" | "demo" | "manual";
 export type POStatus = "PENDING" | "DOCS_STAGED" | "SUBMITTED" | "ERROR";
 
 export interface PortalUser {

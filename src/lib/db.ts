@@ -811,22 +811,43 @@ export async function upsertPORequestFromEmail(input: UpsertPOInput): Promise<{
       (input.gmail_message_id && input.gmail_message_id === existing.gmail_message_id) ||
       (input.rfc_message_id && input.rfc_message_id === existing.rfc_message_id);
 
-    if (sameMessage || (!isNewerEmail && !input.is_reminder)) {
+    const needsEmailEnrichment =
+      !existing.from_email &&
+      !existing.gmail_message_id &&
+      Boolean(input.from_email || input.gmail_message_id || input.rfc_message_id);
+
+    if (sameMessage || (!isNewerEmail && !input.is_reminder && !needsEmailEnrichment)) {
       return { record: existing, action: "skipped" };
     }
 
     const reminderBump =
-      input.is_reminder || isNewerEmail ? existing.reminder_count + 1 : existing.reminder_count;
+      !needsEmailEnrichment && (input.is_reminder || isNewerEmail)
+        ? existing.reminder_count + 1
+        : input.is_reminder
+          ? Math.max(1, existing.reminder_count)
+          : existing.reminder_count;
     const patch = {
+      vendor: existing.vendor || input.vendor || "CHITHILA TRANSPORT",
+      ref_no: existing.ref_no || input.ref_no || "",
+      cusdec_no: existing.cusdec_no || input.cusdec_no || "",
+      cusdec_close_on: existing.cusdec_close_on || input.cusdec_close_on || "",
+      vehicle_no: existing.vehicle_no || input.vehicle_no || "",
+      container_no: existing.container_no || input.container_no || "",
+      vehicle_size: existing.vehicle_size || input.vehicle_size || "",
+      seal_no: existing.seal_no || input.seal_no || "",
       mail_provider: input.mail_provider,
       gmail_message_id: input.gmail_message_id || existing.gmail_message_id,
       gmail_thread_id: input.gmail_thread_id || existing.gmail_thread_id,
       rfc_message_id: input.rfc_message_id || existing.rfc_message_id,
-      email_subject: input.email_subject || existing.email_subject,
+      email_subject:
+        !existing.email_subject || existing.email_subject.startsWith("Manual PO")
+          ? input.email_subject || existing.email_subject
+          : existing.email_subject,
       from_email: input.from_email || existing.from_email,
       to_emails: input.to_emails.length ? input.to_emails : existing.to_emails,
       cc_emails: input.cc_emails.length ? input.cc_emails : existing.cc_emails,
-      email_received_at: isNewerEmail ? input.email_received_at : existing.email_received_at,
+      email_received_at:
+        needsEmailEnrichment || isNewerEmail ? input.email_received_at : existing.email_received_at,
       reminder_count: reminderBump,
       updated_at: now,
     };
@@ -837,16 +858,25 @@ export async function upsertPORequestFromEmail(input: UpsertPOInput): Promise<{
         .collection<PORequestRecord>("po_requests")
         .updateOne({ id: existing.id }, { $set: patch });
       const updated = (await getPORequestById(existing.id))!;
-      return { record: updated, action: "updated_reminder" };
+      return { record: updated, action: needsEmailEnrichment ? "inserted" : "updated_reminder" };
     }
 
     const pg = getPgPool();
     if (pg) {
-      const res = await pg.query(
-        `UPDATE po_requests SET mail_provider=$1, gmail_message_id=$2, gmail_thread_id=$3, rfc_message_id=$4,
-         email_subject=$5, from_email=$6, to_emails=$7::jsonb, cc_emails=$8::jsonb, email_received_at=$9,
-         reminder_count=$10, updated_at=$11 WHERE id=$12 RETURNING *`,
+      await pg.query(
+        `UPDATE po_requests SET vendor=$1, ref_no=$2, cusdec_no=$3, cusdec_close_on=$4, vehicle_no=$5,
+         container_no=$6, vehicle_size=$7, seal_no=$8, mail_provider=$9, gmail_message_id=$10,
+         gmail_thread_id=$11, rfc_message_id=$12, email_subject=$13, from_email=$14, to_emails=$15::jsonb,
+         cc_emails=$16::jsonb, email_received_at=$17, reminder_count=$18, updated_at=$19 WHERE id=$20`,
         [
+          patch.vendor,
+          patch.ref_no,
+          patch.cusdec_no,
+          patch.cusdec_close_on,
+          patch.vehicle_no,
+          patch.container_no,
+          patch.vehicle_size,
+          patch.seal_no,
           patch.mail_provider,
           patch.gmail_message_id,
           patch.gmail_thread_id,
@@ -861,27 +891,30 @@ export async function upsertPORequestFromEmail(input: UpsertPOInput): Promise<{
           existing.id,
         ]
       );
-      return { record: mapPgPoRow(res.rows[0]), action: "updated_reminder" };
+      const updated = (await getPORequestById(existing.id))!;
+      return { record: updated, action: needsEmailEnrichment ? "inserted" : "updated_reminder" };
     }
 
     const supabase = getSupabaseAdmin();
     if (supabase) {
-      const { data, error } = await supabase
+      const { error } = await supabase
         .from("po_requests")
         .update(patch)
-        .eq("id", existing.id)
-        .select("*")
-        .single();
+        .eq("id", existing.id);
       if (error) throw new Error(error.message);
-      return { record: data as PORequestRecord, action: "updated_reminder" };
+      const updated = (await getPORequestById(existing.id))!;
+      return { record: updated, action: needsEmailEnrichment ? "inserted" : "updated_reminder" };
     }
 
     const updated = await mutateLocalStore((store) => {
       const idx = store.po_requests.findIndex((p) => p.id === existing.id);
       store.po_requests[idx] = { ...store.po_requests[idx], ...patch };
-      return store.po_requests[idx];
+      return {
+        ...store.po_requests[idx],
+        documents: store.po_documents.filter((d) => d.po_request_id === existing.id),
+      };
     });
-    return { record: updated, action: "updated_reminder" };
+    return { record: updated, action: needsEmailEnrichment ? "inserted" : "updated_reminder" };
   }
 
   const record: PORequestRecord = {
@@ -1209,7 +1242,7 @@ export async function updatePOStatus(
     const res = await pg.query(
       `UPDATE po_requests SET status=$1, zip_url=COALESCE($2, zip_url), zip_filename=COALESCE($3, zip_filename),
        submitted_at=COALESCE($4, submitted_at), submitted_by=COALESCE($5, submitted_by), notes=COALESCE($6, notes),
-       updated_at=$7 WHERE id=$8 RETURNING *`,
+       updated_at=$7 WHERE id=$8 RETURNING id`,
       [
         patch.status,
         patch.zip_url ?? null,
@@ -1221,7 +1254,7 @@ export async function updatePOStatus(
         poId,
       ]
     );
-    return res.rows[0] ? mapPgPoRow(res.rows[0]) : null;
+    return res.rows[0] ? getPORequestById(poId) : null;
   }
 
   const supabase = getSupabaseAdmin();
@@ -1230,10 +1263,10 @@ export async function updatePOStatus(
       .from("po_requests")
       .update({ ...patch, updated_at: now })
       .eq("id", poId)
-      .select("*")
+      .select("id")
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return (data as PORequestRecord | null) || null;
+    return data ? getPORequestById(poId) : null;
   }
 
   return mutateLocalStore((store) => {
@@ -1244,7 +1277,212 @@ export async function updatePOStatus(
       ...patch,
       updated_at: now,
     };
-    return store.po_requests[idx];
+    return {
+      ...store.po_requests[idx],
+      documents: store.po_documents.filter((d) => d.po_request_id === poId),
+    };
+  });
+}
+
+export interface CreateManualPOInput {
+  po_number: string;
+  vendor?: string;
+  ref_no?: string;
+  cusdec_no?: string;
+  cusdec_close_on?: string;
+  vehicle_no?: string;
+  container_no?: string;
+  vehicle_size?: string;
+  seal_no?: string;
+  notes?: string | null;
+  from_email?: string;
+  to_emails?: string[];
+  cc_emails?: string[];
+  email_subject?: string;
+}
+
+export async function createManualPORequest(
+  input: CreateManualPOInput
+): Promise<PORequestRecord> {
+  const cleanPo = input.po_number.trim().replace(/^po[\s.:#-]*/i, "").trim();
+  if (!cleanPo) {
+    throw new Error("PO number is required.");
+  }
+
+  const existing = await getPORequestByNumber(cleanPo);
+  if (existing) {
+    throw new Error(`PO ${cleanPo} already exists.`);
+  }
+
+  const now = new Date().toISOString();
+  const record: PORequestRecord = {
+    id: crypto.randomUUID(),
+    po_number: cleanPo,
+    vendor: input.vendor?.trim() || "CHITHILA TRANSPORT",
+    ref_no: input.ref_no?.trim() || "",
+    cusdec_no: input.cusdec_no?.trim() || "",
+    cusdec_close_on: input.cusdec_close_on?.trim() || "",
+    vehicle_no: input.vehicle_no?.trim().toUpperCase() || "",
+    container_no: input.container_no?.trim() || "",
+    vehicle_size: input.vehicle_size?.trim() || "",
+    seal_no: input.seal_no?.trim() || "",
+    mail_provider: "manual",
+    gmail_message_id: null,
+    gmail_thread_id: null,
+    rfc_message_id: null,
+    email_subject: input.email_subject?.trim() || `Manual PO Entry - PO ${cleanPo}`,
+    from_email: input.from_email?.trim() || "",
+    to_emails: input.to_emails || [],
+    cc_emails: input.cc_emails || [],
+    email_received_at: now,
+    reminder_count: 0,
+    status: "PENDING",
+    zip_url: null,
+    zip_filename: null,
+    submitted_at: null,
+    submitted_by: null,
+    notes: input.notes?.trim() || null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<PORequestRecord>("po_requests").insertOne({ ...record });
+    return { ...record, documents: [] };
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO po_requests (id, po_number, vendor, ref_no, cusdec_no, cusdec_close_on, vehicle_no, container_no,
+        vehicle_size, seal_no, mail_provider, gmail_message_id, gmail_thread_id, rfc_message_id, email_subject,
+        from_email, to_emails, cc_emails, email_received_at, reminder_count, status, notes, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24)
+       RETURNING *`,
+      [
+        record.id,
+        record.po_number,
+        record.vendor,
+        record.ref_no,
+        record.cusdec_no,
+        record.cusdec_close_on,
+        record.vehicle_no,
+        record.container_no,
+        record.vehicle_size,
+        record.seal_no,
+        record.mail_provider,
+        record.gmail_message_id,
+        record.gmail_thread_id,
+        record.rfc_message_id,
+        record.email_subject,
+        record.from_email,
+        JSON.stringify(record.to_emails),
+        JSON.stringify(record.cc_emails),
+        record.email_received_at,
+        record.reminder_count,
+        record.status,
+        record.notes,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
+    return mapPgPoRow(res.rows[0], []);
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase.from("po_requests").insert(record).select("*").single();
+    if (error) throw new Error(error.message);
+    return { ...(data as PORequestRecord), documents: [] };
+  }
+
+  await mutateLocalStore((store) => {
+    store.po_requests.push(record);
+  });
+  return { ...record, documents: [] };
+}
+
+export async function updatePORequestDetails(
+  poId: string,
+  patch: Partial<
+    Pick<
+      PORequestRecord,
+      | "vehicle_no"
+      | "ref_no"
+      | "cusdec_no"
+      | "cusdec_close_on"
+      | "container_no"
+      | "vehicle_size"
+      | "seal_no"
+      | "vendor"
+      | "notes"
+      | "from_email"
+    >
+  >
+): Promise<PORequestRecord | null> {
+  const existing = await getPORequestById(poId);
+  if (!existing) return null;
+
+  const now = new Date().toISOString();
+  const updateFields = {
+    ...(patch.vendor !== undefined ? { vendor: patch.vendor.trim() || existing.vendor } : {}),
+    ...(patch.vehicle_no !== undefined ? { vehicle_no: patch.vehicle_no.trim().toUpperCase() } : {}),
+    ...(patch.ref_no !== undefined ? { ref_no: patch.ref_no.trim() } : {}),
+    ...(patch.cusdec_no !== undefined ? { cusdec_no: patch.cusdec_no.trim() } : {}),
+    ...(patch.cusdec_close_on !== undefined ? { cusdec_close_on: patch.cusdec_close_on.trim() } : {}),
+    ...(patch.container_no !== undefined ? { container_no: patch.container_no.trim() } : {}),
+    ...(patch.vehicle_size !== undefined ? { vehicle_size: patch.vehicle_size.trim() } : {}),
+    ...(patch.seal_no !== undefined ? { seal_no: patch.seal_no.trim() } : {}),
+    ...(patch.notes !== undefined ? { notes: patch.notes?.trim() || null } : {}),
+    ...(patch.from_email !== undefined ? { from_email: patch.from_email.trim() } : {}),
+    updated_at: now,
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("po_requests").updateOne({ id: poId }, { $set: updateFields });
+    return getPORequestById(poId);
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query(
+      `UPDATE po_requests SET vendor=$1, vehicle_no=$2, ref_no=$3, cusdec_no=$4, cusdec_close_on=$5,
+       container_no=$6, vehicle_size=$7, seal_no=$8, notes=$9, from_email=$10, updated_at=$11 WHERE id=$12`,
+      [
+        updateFields.vendor ?? existing.vendor,
+        updateFields.vehicle_no ?? existing.vehicle_no,
+        updateFields.ref_no ?? existing.ref_no,
+        updateFields.cusdec_no ?? existing.cusdec_no,
+        updateFields.cusdec_close_on ?? existing.cusdec_close_on,
+        updateFields.container_no ?? existing.container_no,
+        updateFields.vehicle_size ?? existing.vehicle_size,
+        updateFields.seal_no ?? existing.seal_no,
+        updateFields.notes !== undefined ? updateFields.notes : existing.notes,
+        updateFields.from_email ?? existing.from_email,
+        now,
+        poId,
+      ]
+    );
+    return getPORequestById(poId);
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { error } = await supabase.from("po_requests").update(updateFields).eq("id", poId);
+    if (error) throw new Error(error.message);
+    return getPORequestById(poId);
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.po_requests.findIndex((p) => p.id === poId);
+    if (idx === -1) return null;
+    store.po_requests[idx] = { ...store.po_requests[idx], ...updateFields };
+    return {
+      ...store.po_requests[idx],
+      documents: store.po_documents.filter((d) => d.po_request_id === poId),
+    };
   });
 }
 

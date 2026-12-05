@@ -3,8 +3,11 @@ import { getSessionUser } from "@/lib/auth";
 import {
   createDriverDailyUpload,
   deleteDriverDailyUpload,
+  getCompanySettings,
   listDriverDailyUploads,
+  listPORequests,
 } from "@/lib/db";
+import { extractPoFromDocument } from "@/lib/invoiceExtractor";
 import { runAutoMatch } from "@/lib/matcher";
 import { sendDiscordAlert } from "@/lib/notify";
 import { imagesToPdfBuffer, isImageFile } from "@/lib/pdf";
@@ -56,7 +59,11 @@ export async function POST(request: Request) {
       ? (docTypeRaw as DocType)
       : "OTHER";
     const customLabel = String(formData.get("customLabel") || "").trim() || null;
-    const notes = String(formData.get("notes") || "").trim();
+    const explicitPoNumber = String(formData.get("poNumber") || "")
+      .trim()
+      .replace(/^po[\s.:#-]*/i, "")
+      .trim();
+    let notes = String(formData.get("notes") || "").trim();
     const convertImagesToPdf = formData.get("convertToPdf") !== "false";
 
     const files = formData
@@ -81,15 +88,36 @@ export async function POST(request: Request) {
 
     const imageEntries: Array<{ buffer: Buffer; mimeType: string; fileName: string }> = [];
     const directFiles: Array<{ buffer: Buffer; mimeType: string; fileName: string }> = [];
+    let detectedInvoicePo = explicitPoNumber;
+
+    const settings = docType === "INVOICE" && !detectedInvoicePo ? await getCompanySettings() : null;
+    const openPOs = docType === "INVOICE" && !detectedInvoicePo ? await listPORequests({ status: "OPEN" }) : [];
 
     for (const file of files) {
       const buf = Buffer.from(await file.arrayBuffer());
       const mime = file.type || "application/octet-stream";
+      if (!detectedInvoicePo && docType === "INVOICE" && settings) {
+        const extracted = await extractPoFromDocument({
+          fileName: file.name,
+          mimeType: mime,
+          buffer: buf,
+          openPOs,
+          model: settings.openrouter_model,
+          aiEnabled: settings.ai_enabled,
+        });
+        if (extracted.poNumber) {
+          detectedInvoicePo = extracted.poNumber;
+        }
+      }
       if (convertImagesToPdf && isImageFile(mime, file.name)) {
         imageEntries.push({ buffer: buf, mimeType: mime, fileName: file.name });
       } else {
         directFiles.push({ buffer: buf, mimeType: mime, fileName: file.name });
       }
+    }
+
+    if (detectedInvoicePo && !notes.includes(detectedInvoicePo)) {
+      notes = notes ? `${notes} (PO ${detectedInvoicePo})` : `PO ${detectedInvoicePo}`;
     }
 
     const createdUploads = [];

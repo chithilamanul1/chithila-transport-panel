@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS po_requests (
   seal_no TEXT NOT NULL DEFAULT '',
 
   -- Email Threading & Reply-All Metadata
-  mail_provider TEXT NOT NULL DEFAULT 'gmail' CHECK (mail_provider IN ('gmail', 'titan', 'demo')),
+  mail_provider TEXT NOT NULL DEFAULT 'gmail' CHECK (mail_provider IN ('gmail', 'titan', 'demo', 'manual')),
   gmail_message_id TEXT,
   gmail_thread_id TEXT,
   rfc_message_id TEXT,
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS po_documents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   po_request_id UUID NOT NULL REFERENCES po_requests(id) ON DELETE CASCADE,
   doc_type TEXT NOT NULL DEFAULT 'OTHER' CHECK (
-    doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'OTHER')
+    doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'INVOICE', 'TIME_SHEET', 'OTHER')
   ),
   custom_label TEXT,
   file_name TEXT NOT NULL,
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS driver_daily_uploads (
   driver_name TEXT NOT NULL,
   vehicle_no TEXT NOT NULL,
   doc_type TEXT NOT NULL DEFAULT 'OTHER' CHECK (
-    doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'OTHER')
+    doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'INVOICE', 'TIME_SHEET', 'OTHER')
   ),
   custom_label TEXT,
   file_name TEXT NOT NULL,

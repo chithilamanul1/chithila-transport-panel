@@ -77,15 +77,18 @@ export async function runAutoMatch(month?: string): Promise<{
   for (const upload of unmatched) {
     const uploadPlate = normalizePlate(upload.vehicle_no);
 
-    // 1. Check if driver's note explicitly mentions a PO number
+    // 1. Check if driver's note or filename explicitly mentions a PO number (e.g. from Invoice)
     let targetPo: PORequestRecord | null = null;
     let reason = "";
 
-    if (upload.notes) {
+    const searchBlob = `${upload.notes || ""} ${upload.file_name || ""}`;
+    if (searchBlob.trim()) {
       for (const po of openPOs) {
-        if (upload.notes.includes(po.po_number)) {
+        if (searchBlob.includes(po.po_number)) {
           targetPo = po;
-          reason = `Matched PO ${po.po_number} mentioned in driver note.`;
+          reason = `Matched PO ${po.po_number} from ${
+            upload.doc_type === "INVOICE" ? "invoice" : "driver note/filename"
+          }.`;
           break;
         }
       }

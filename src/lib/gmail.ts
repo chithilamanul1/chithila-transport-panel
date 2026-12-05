@@ -76,35 +76,47 @@ interface GmailPart {
   parts?: GmailPart[] | null;
 }
 
-function extractHtmlFromPayload(payload?: GmailPart | null): string {
+function findMimeBody(payload: GmailPart | null | undefined, targetMime: string): string {
   if (!payload) return "";
-  if (payload.mimeType === "text/html" && payload.body?.data) {
+  const mime = (payload.mimeType || "").toLowerCase().split(";")[0].trim();
+  if (mime === targetMime && payload.body?.data) {
     return Buffer.from(payload.body.data, "base64url").toString("utf8");
   }
   if (payload.parts?.length) {
     for (const part of payload.parts) {
-      const html = extractHtmlFromPayload(part);
-      if (html) return html;
-    }
-    for (const part of payload.parts) {
-      if (part.mimeType === "text/plain" && part.body?.data) {
-        return `<pre>${Buffer.from(part.body.data, "base64url").toString("utf8")}</pre>`;
-      }
+      const found = findMimeBody(part, targetMime);
+      if (found) return found;
     }
   }
-  if (payload.body?.data) {
+  return "";
+}
+
+export function extractHtmlFromPayload(payload?: GmailPart | null): string {
+  if (!payload) return "";
+  const html = findMimeBody(payload, "text/html");
+  if (html) return html;
+
+  const plain = findMimeBody(payload, "text/plain");
+  if (plain) return `<pre>${plain}</pre>`;
+
+  const mime = (payload.mimeType || "").toLowerCase();
+  if (!mime.startsWith("multipart/") && payload.body?.data) {
     return Buffer.from(payload.body.data, "base64url").toString("utf8");
   }
   return "";
 }
 
-export async function syncGmailInbox(): Promise<{
+const scannedGmailMessageCache = new Set<string>();
+
+export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
   connectedEmail: string | null;
   scannedMessages: number;
   insertedCount: number;
   updatedReminders: number;
   skippedCount: number;
+  error?: string;
 }> {
+  const force = Boolean(options?.force);
   const auth = await getAuthenticatedGmailClient();
   if (!auth) {
     return {
@@ -116,83 +128,109 @@ export async function syncGmailInbox(): Promise<{
     };
   }
 
-  const domain = process.env.GMAIL_TARGET_SENDER_DOMAIN || "advantis.world";
-  const keyword = process.env.GMAIL_SUBJECT_KEYWORD || "CHITHILA PO REPORT";
-  const query = `(from:@${domain} OR subject:"${keyword}") newer_than:60d`;
+  const domain = (process.env.GMAIL_TARGET_SENDER_DOMAIN || "advantis.world")
+    .replace(/^@/, "")
+    .trim();
+  const keyword = (process.env.GMAIL_SUBJECT_KEYWORD || "CHITHILA PO REPORT").trim();
+  const query = `(from:${domain} OR subject:"${keyword}") newer_than:60d`;
 
-  const listRes = await auth.gmail.users.messages.list({
-    userId: "me",
-    q: query,
-    maxResults: 40,
-  });
-
-  const messages = listRes.data.messages || [];
-  let insertedCount = 0;
-  let updatedReminders = 0;
-  let skippedCount = 0;
-
-  for (const item of messages) {
-    if (!item.id) continue;
-    const msgRes = await auth.gmail.users.messages.get({
+  try {
+    const listRes = await auth.gmail.users.messages.list({
       userId: "me",
-      id: item.id,
-      format: "full",
+      q: query,
+      maxResults: force ? 100 : 25,
     });
 
-    const msg = msgRes.data;
-    const headers = msg.payload?.headers || [];
-    const getHeader = (name: string) =>
-      headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || "";
+    const messages = listRes.data.messages || [];
+    let insertedCount = 0;
+    let updatedReminders = 0;
+    let skippedCount = 0;
+    let scannedMessages = 0;
 
-    const subject = getHeader("Subject");
-    const fromRaw = getHeader("From");
-    const toRaw = getHeader("To");
-    const ccRaw = getHeader("Cc");
-    const rfcMessageId = getHeader("Message-ID") || getHeader("Message-Id");
-    const dateHeader = getHeader("Date");
+    for (const item of messages) {
+      if (!item.id) continue;
+      if (!force && scannedGmailMessageCache.has(item.id)) {
+        skippedCount += 1;
+        continue;
+      }
 
-    const html = extractHtmlFromPayload(msg.payload as GmailPart | undefined);
-    const rows = parseAdvantisEmailHtml(html);
-    if (!rows.length) continue;
-
-    const fromEmails = parseEmailAddresses(fromRaw);
-    const toEmails = parseEmailAddresses(toRaw);
-    const ccEmails = parseEmailAddresses(ccRaw);
-    const isReminder = detectIsReminderEmail(subject, html);
-    const receivedAt = dateHeader
-      ? new Date(dateHeader).toISOString()
-      : msg.internalDate
-        ? new Date(Number(msg.internalDate)).toISOString()
-        : new Date().toISOString();
-
-    for (const row of rows) {
-      const res = await upsertPORequestFromEmail({
-        ...row,
-        mail_provider: "gmail",
-        gmail_message_id: msg.id || null,
-        gmail_thread_id: msg.threadId || null,
-        rfc_message_id: rfcMessageId || null,
-        email_subject: subject,
-        from_email: fromEmails[0] || fromRaw,
-        to_emails: toEmails,
-        cc_emails: ccEmails,
-        email_received_at: receivedAt,
-        is_reminder: isReminder,
+      scannedMessages += 1;
+      const msgRes = await auth.gmail.users.messages.get({
+        userId: "me",
+        id: item.id,
+        format: "full",
       });
 
-      if (res.action === "inserted") insertedCount += 1;
-      else if (res.action === "updated_reminder") updatedReminders += 1;
-      else skippedCount += 1;
-    }
-  }
+      const msg = msgRes.data;
+      const headers = msg.payload?.headers || [];
+      const getHeader = (name: string) =>
+        headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || "";
 
-  return {
-    connectedEmail: auth.accountEmail,
-    scannedMessages: messages.length,
-    insertedCount,
-    updatedReminders,
-    skippedCount,
-  };
+      const subject = getHeader("Subject");
+      const fromRaw = getHeader("From");
+      const toRaw = getHeader("To");
+      const ccRaw = getHeader("Cc");
+      const rfcMessageId = getHeader("Message-ID") || getHeader("Message-Id");
+      const dateHeader = getHeader("Date");
+
+      const html = extractHtmlFromPayload(msg.payload as GmailPart | undefined);
+      const rows = parseAdvantisEmailHtml(html);
+
+      if (scannedGmailMessageCache.size > 500) {
+        scannedGmailMessageCache.clear();
+      }
+      scannedGmailMessageCache.add(item.id);
+
+      if (!rows.length) continue;
+
+      const fromEmails = parseEmailAddresses(fromRaw);
+      const toEmails = parseEmailAddresses(toRaw);
+      const ccEmails = parseEmailAddresses(ccRaw);
+      const isReminder = detectIsReminderEmail(subject, html);
+      const receivedAt = dateHeader
+        ? new Date(dateHeader).toISOString()
+        : msg.internalDate
+          ? new Date(Number(msg.internalDate)).toISOString()
+          : new Date().toISOString();
+
+      for (const row of rows) {
+        const res = await upsertPORequestFromEmail({
+          ...row,
+          mail_provider: "gmail",
+          gmail_message_id: msg.id || null,
+          gmail_thread_id: msg.threadId || null,
+          rfc_message_id: rfcMessageId || null,
+          email_subject: subject,
+          from_email: fromEmails[0] || fromRaw,
+          to_emails: toEmails,
+          cc_emails: ccEmails,
+          email_received_at: receivedAt,
+          is_reminder: isReminder,
+        });
+
+        if (res.action === "inserted") insertedCount += 1;
+        else if (res.action === "updated_reminder") updatedReminders += 1;
+        else skippedCount += 1;
+      }
+    }
+
+    return {
+      connectedEmail: auth.accountEmail,
+      scannedMessages,
+      insertedCount,
+      updatedReminders,
+      skippedCount,
+    };
+  } catch (err) {
+    return {
+      connectedEmail: auth.accountEmail,
+      scannedMessages: 0,
+      insertedCount: 0,
+      updatedReminders: 0,
+      skippedCount: 0,
+      error: err instanceof Error ? err.message : "Gmail sync error",
+    };
+  }
 }
 
 function wrapBase64(b64: string): string {

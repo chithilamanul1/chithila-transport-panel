@@ -109,11 +109,8 @@ export function buildReplyEmailContent(params: {
         <!-- Left Brand Panel -->
         <td style="width:220px;padding:18px 16px;text-align:center;vertical-align:middle;background:#f8fafc;border-right:4px solid ${accent};">
           <img src="${escapeHtml(resolvedLogoUrl)}" alt="${escapeHtml(settings.company_name)}" width="145" style="display:block;margin:0 auto 8px;max-width:145px;height:auto;" />
-          <div style="font-size:11px;font-weight:700;color:#0f294d;letter-spacing:0.4px;text-transform:uppercase;">
-            Free Zone &amp; Container Logistics
-          </div>
-          <div style="font-size:10px;color:#64748b;margin-top:3px;">
-            BOI • Customs • Islandwide Fleet
+          <div style="font-size:12px;font-weight:700;color:#0f294d;letter-spacing:0.6px;text-transform:uppercase;">
+            Transport Services
           </div>
         </td>
 

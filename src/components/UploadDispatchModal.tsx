@@ -4,7 +4,9 @@ import {
   Archive,
   CheckCircle2,
   Download,
+  Edit3,
   Eye,
+  FilePlus2,
   FileText,
   Mail,
   Send,
@@ -21,6 +23,24 @@ import {
   type PORequestRecord,
 } from "@/lib/types";
 
+interface QueuedFileItem {
+  file: File;
+  docType: DocType;
+}
+
+function guessDocTypeFromFilename(name: string, fallback: DocType): DocType {
+  const lower = name.toLowerCase();
+  if (/invoice|tax[\s_-]*inv|\binv\b/.test(lower)) return "INVOICE";
+  if (/time[\s_-]*sheet|timesheet/.test(lower)) return "TIME_SHEET";
+  if (/gate[\s_-]*pass/.test(lower)) return "GATE_PASS";
+  if (/boi/.test(lower)) return "BOI_PASS";
+  if (/highway|toll/.test(lower)) return "HIGHWAY_PASS";
+  if (/cusdec/.test(lower)) return "CUSDEC";
+  if (/pod|delivery/.test(lower)) return "POD";
+  if (/seal/.test(lower)) return "SEAL_PHOTO";
+  return fallback;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -29,21 +49,37 @@ function formatBytes(bytes: number): string {
 
 export function UploadDispatchModal({
   po,
+  demoMode = false,
   onClose,
   onUpdated,
 }: {
   po: PORequestRecord;
+  demoMode?: boolean;
   onClose: () => void;
   onUpdated: () => Promise<void>;
 }) {
   const [currentPo, setCurrentPo] = useState<PORequestRecord>(po);
-  const [extraFiles, setExtraFiles] = useState<File[]>([]);
-  const [docType, setDocType] = useState<DocType>("OTHER");
+  const [extraFiles, setExtraFiles] = useState<QueuedFileItem[]>([]);
+  const [docType, setDocType] = useState<DocType>("INVOICE");
+  const [customLabel, setCustomLabel] = useState("");
   const [notes, setNotes] = useState(po.notes || "");
   const [convertToPdf, setConvertToPdf] = useState(true);
   const [enhanceScan, setEnhanceScan] = useState(true);
   const [dragActive, setDragActive] = useState(false);
+
+  const [showEditDetails, setShowEditDetails] = useState(false);
+  const [editVehicle, setEditVehicle] = useState(po.vehicle_no || "");
+  const [editRef, setEditRef] = useState(po.ref_no || "");
+  const [editCusdec, setEditCusdec] = useState(po.cusdec_no || "");
+  const [editSeal, setEditSeal] = useState(po.seal_no || "");
+  const [editFromEmail, setEditFromEmail] = useState(po.from_email || "");
+  const [savingDetails, setSavingDetails] = useState(false);
+
+  const [stagingFiles, setStagingFiles] = useState(false);
+  const [zippingOnly, setZippingOnly] = useState(false);
+  const [markingSubmitted, setMarkingSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [showPreview, setShowPreview] = useState(false);
@@ -52,6 +88,13 @@ export function UploadDispatchModal({
     recipients: { to: string[]; cc: string[] };
     html: string;
     zipFilename: string;
+  } | null>(null);
+
+  const [zipSuccess, setZipSuccess] = useState<{
+    zipFilename: string;
+    zipUrl: string;
+    zipSizeBytes: number;
+    includedFiles: string[];
   } | null>(null);
 
   const [submitSuccess, setSubmitSuccess] = useState<{
@@ -80,15 +123,14 @@ export function UploadDispatchModal({
 
   async function appendFilesWithEnhance(picked: File[]) {
     if (!picked.length) return;
-    if (!enhanceScan) {
-      setExtraFiles((prev) => [...prev, ...picked]);
-      return;
-    }
-    const enhanced: File[] = [];
+    const processed: QueuedFileItem[] = [];
     for (const f of picked) {
-      enhanced.push(f.type.startsWith("image/") ? await enhanceDocumentImage(f) : f);
+      const guessed = guessDocTypeFromFilename(f.name, docType);
+      const finalFile =
+        enhanceScan && f.type.startsWith("image/") ? await enhanceDocumentImage(f) : f;
+      processed.push({ file: finalFile, docType: guessed });
     }
-    setExtraFiles((prev) => [...prev, ...enhanced]);
+    setExtraFiles((prev) => [...prev, ...processed]);
   }
 
   function handleDrop(e: React.DragEvent) {
@@ -96,6 +138,37 @@ export function UploadDispatchModal({
     setDragActive(false);
     const dropped = Array.from(e.dataTransfer.files || []);
     void appendFilesWithEnhance(dropped);
+  }
+
+  async function handleSaveDetails() {
+    setSavingDetails(true);
+    setError(null);
+    setInfoBanner(null);
+    try {
+      const res = await fetch(`/api/po/${currentPo.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          vehicle_no: editVehicle,
+          ref_no: editRef,
+          cusdec_no: editCusdec,
+          seal_no: editSeal,
+          from_email: editFromEmail,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to update PO details");
+        return;
+      }
+      setCurrentPo(data.po);
+      setPreviewData(null);
+      setShowEditDetails(false);
+      setInfoBanner("Updated PO details.");
+      await onUpdated();
+    } finally {
+      setSavingDetails(false);
+    }
   }
 
   async function handleRemoveStagedDoc(docId: string) {
@@ -112,19 +185,124 @@ export function UploadDispatchModal({
     }
   }
 
+  function appendQueuedFilesToFormData(fd: FormData) {
+    fd.set("docType", docType);
+    if (docType === "OTHER" && customLabel.trim()) {
+      fd.set("customLabel", customLabel.trim());
+    }
+    fd.set("notes", notes);
+    fd.set("convertToPdf", String(convertToPdf));
+    fd.set(
+      "fileDocTypes",
+      JSON.stringify(extraFiles.map((q) => q.docType))
+    );
+    for (const q of extraFiles) {
+      fd.append("files", q.file);
+    }
+  }
+
+  async function handleSaveFilesOnly() {
+    if (extraFiles.length === 0) return;
+    setError(null);
+    setInfoBanner(null);
+    setStagingFiles(true);
+    try {
+      const fd = new FormData();
+      appendQueuedFilesToFormData(fd);
+      const res = await fetch(`/api/po/${currentPo.id}/stage`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to save files");
+        return;
+      }
+      setCurrentPo(data.po);
+      setExtraFiles([]);
+      setCustomLabel("");
+      setZipSuccess(null);
+      setInfoBanner(`Saved ${data.uploaded?.length || 1} file(s) onto PO ${currentPo.po_number}.`);
+      await onUpdated();
+    } catch {
+      setError("Network error while saving files.");
+    } finally {
+      setStagingFiles(false);
+    }
+  }
+
+  async function handleCreateZipOnly(markSubmitted = false) {
+    setError(null);
+    setInfoBanner(null);
+    setZippingOnly(true);
+    try {
+      const fd = new FormData();
+      fd.set("includeStaged", "true");
+      fd.set("markSubmitted", String(markSubmitted));
+      appendQueuedFilesToFormData(fd);
+
+      const res = await fetch(`/api/po/${currentPo.id}/zip`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to create ZIP archive");
+        return;
+      }
+
+      setCurrentPo(data.po);
+      setExtraFiles([]);
+      setZipSuccess({
+        zipFilename: data.zipFilename,
+        zipUrl: data.zipUrl,
+        zipSizeBytes: data.zipSizeBytes,
+        includedFiles: data.includedFiles || [],
+      });
+      setInfoBanner(
+        markSubmitted
+          ? `Created ${data.zipFilename} and marked PO ${currentPo.po_number} as Submitted.`
+          : `Created ${data.zipFilename} (${formatBytes(data.zipSizeBytes)}). Ready to download!`
+      );
+      await onUpdated();
+    } catch {
+      setError("Network error while creating ZIP archive.");
+    } finally {
+      setZippingOnly(false);
+    }
+  }
+
+  async function handleMarkSubmittedManual() {
+    setMarkingSubmitted(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/po/${currentPo.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "SUBMITTED" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed to update PO status");
+        return;
+      }
+      setCurrentPo(data.po);
+      setInfoBanner(`PO ${currentPo.po_number} marked as Submitted.`);
+      await onUpdated();
+    } finally {
+      setMarkingSubmitted(false);
+    }
+  }
+
   async function handleSubmit() {
     setError(null);
+    setInfoBanner(null);
     setSubmitting(true);
     try {
       const fd = new FormData();
       fd.set("poId", currentPo.id);
-      fd.set("docType", docType);
-      fd.set("notes", notes);
       fd.set("includeStaged", "true");
-      fd.set("convertToPdf", String(convertToPdf));
-      for (const f of extraFiles) {
-        fd.append("files", f);
-      }
+      appendQueuedFilesToFormData(fd);
 
       const res = await fetch("/api/submit-po", {
         method: "POST",
@@ -148,6 +326,7 @@ export function UploadDispatchModal({
 
   const stagedCount = currentPo.documents?.length || 0;
   const totalCount = stagedCount + extraFiles.length;
+  const canReplyAll = Boolean(currentPo.from_email?.trim()) || demoMode;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -155,13 +334,26 @@ export function UploadDispatchModal({
         {/* Modal Header */}
         <div className="sticky top-0 bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between z-10">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg font-bold text-slate-900">
                 PO {currentPo.po_number}
               </h2>
               <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-bold">
-                {currentPo.vehicle_no}
+                {currentPo.vehicle_no || "No Lorry"}
               </span>
+              {currentPo.mail_provider === "manual" && (
+                <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold">
+                  Manual PO
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowEditDetails((v) => !v)}
+                className="px-2 py-0.5 rounded-md border border-slate-200 hover:bg-slate-100 text-slate-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Edit3 className="w-3 h-3" />
+                Edit Details
+              </button>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Ref: {currentPo.ref_no || "—"} • Cusdec: {currentPo.cusdec_no || "—"} • ZIP:{" "}
@@ -180,6 +372,81 @@ export function UploadDispatchModal({
         </div>
 
         <div className="p-6 space-y-5">
+          {showEditDetails && (
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                Edit PO Metadata
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Vehicle No</label>
+                  <input
+                    type="text"
+                    value={editVehicle}
+                    onChange={(e) => setEditVehicle(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-bold uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Ref No</label>
+                  <input
+                    type="text"
+                    value={editRef}
+                    onChange={(e) => setEditRef(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Cusdec No</label>
+                  <input
+                    type="text"
+                    value={editCusdec}
+                    onChange={(e) => setEditCusdec(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Seal No</label>
+                  <input
+                    type="text"
+                    value={editSeal}
+                    onChange={(e) => setEditSeal(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    Reply-To Email (Optional, for Reply-All)
+                  </label>
+                  <input
+                    type="email"
+                    value={editFromEmail}
+                    onChange={(e) => setEditFromEmail(e.target.value)}
+                    placeholder="e.g. bhagya.srimali@advantis.world"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEditDetails(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingDetails}
+                  onClick={handleSaveDetails}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                >
+                  {savingDetails ? "Saving..." : "Save Details"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {submitSuccess ? (
             <div className="space-y-4">
               <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
@@ -236,11 +503,56 @@ export function UploadDispatchModal({
             </div>
           ) : (
             <>
-              {/* Driver / WhatsApp Staged Files */}
+              {infoBanner && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+                  {infoBanner}
+                </div>
+              )}
+
+              {/* Existing or Newly Created Manual ZIP Box */}
+              {(zipSuccess || currentPo.zip_url) && (
+                <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-emerald-900">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <Archive className="w-4 h-4 text-emerald-600" />
+                      {zipSuccess?.zipFilename || currentPo.zip_filename || `Po ${currentPo.po_number}.zip`}
+                    </div>
+                    {zipSuccess && (
+                      <div className="text-emerald-700 mt-0.5">
+                        {formatBytes(zipSuccess.zipSizeBytes)} •{" "}
+                        {zipSuccess.includedFiles.length} file(s) inside
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={`${(zipSuccess?.zipUrl || currentPo.zip_url)!}${
+                        (zipSuccess?.zipUrl || currentPo.zip_url)!.includes("?") ? "&" : "?"
+                      }download=1`}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download ZIP
+                    </a>
+                    {currentPo.status !== "SUBMITTED" && (
+                      <button
+                        type="button"
+                        disabled={markingSubmitted}
+                        onClick={handleMarkSubmittedManual}
+                        className="px-3 py-2 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer"
+                      >
+                        {markingSubmitted ? "Updating..." : "Mark Submitted"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Staged Documents */}
               {stagedCount > 0 && (
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
-                    Staged Documents from Drivers / WhatsApp ({stagedCount})
+                    Saved / Staged Documents ({stagedCount})
                   </h3>
                   <div className="space-y-2">
                     {currentPo.documents!.map((doc) => (
@@ -291,11 +603,11 @@ export function UploadDispatchModal({
                 </div>
               )}
 
-              {/* Add Additional Files (CamScanner PDFs / Photos) */}
+              {/* Add Additional Files (Invoice, Time Sheet, Gate Pass, etc.) */}
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                    Add CamScanner PDFs / Photos
+                    Add Documents (Invoice, Time Sheet, Gate Pass, Photos)
                   </label>
                   <select
                     value={docType}
@@ -304,11 +616,21 @@ export function UploadDispatchModal({
                   >
                     {DOC_TYPES.map((dt) => (
                       <option key={dt.value} value={dt.value}>
-                        Tag: {dt.label}
+                        Default Tag: {dt.label}
                       </option>
                     ))}
                   </select>
                 </div>
+
+                {docType === "OTHER" && (
+                  <input
+                    type="text"
+                    placeholder="Custom document label (e.g. Weighbridge Slip)"
+                    value={customLabel}
+                    onChange={(e) => setCustomLabel(e.target.value)}
+                    className="mb-2.5 w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  />
+                )}
 
                 <label
                   onDragOver={(e) => {
@@ -326,10 +648,10 @@ export function UploadDispatchModal({
                   <Upload className="w-7 h-7 text-slate-500" />
                   <div className="text-center">
                     <p className="text-sm font-semibold text-slate-800">
-                      Drop Dad&apos;s CamScanner PDFs or tap to select
+                      Drop PDFs / Scans (Invoice, Time Sheet, Gate Pass) or tap to select
                     </p>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      PDF, JPEG, PNG, WebP • Multiple files supported
+                      PDF, JPEG, PNG, WebP • Multiple files supported with per-file doc type tags
                     </p>
                   </div>
                   <input
@@ -366,31 +688,63 @@ export function UploadDispatchModal({
 
                 {extraFiles.length > 0 && (
                   <div className="mt-3 space-y-2">
-                    {extraFiles.map((f, idx) => (
+                    {extraFiles.map((item, idx) => (
                       <div
-                        key={`${f.name}-${idx}`}
-                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"
+                        key={`${item.file.name}-${idx}`}
+                        className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
                           <FileText className="w-4 h-4 text-slate-600 shrink-0" />
                           <span className="font-semibold text-slate-900 truncate">
-                            {f.name}
+                            {item.file.name}
                           </span>
                           <span className="text-slate-500 shrink-0">
-                            ({formatBytes(f.size)})
+                            ({formatBytes(item.file.size)})
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExtraFiles((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="p-1 text-rose-600 hover:bg-rose-50 rounded-lg"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <select
+                            value={item.docType}
+                            onChange={(e) => {
+                              const nextType = e.target.value as DocType;
+                              setExtraFiles((prev) =>
+                                prev.map((q, i) => (i === idx ? { ...q, docType: nextType } : q))
+                              );
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800"
+                          >
+                            {DOC_TYPES.map((dt) => (
+                              <option key={dt.value} value={dt.value}>
+                                {dt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExtraFiles((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-1 text-rose-600 hover:bg-rose-50 rounded-lg"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={stagingFiles}
+                        onClick={handleSaveFilesOnly}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5" />
+                        {stagingFiles
+                          ? "Saving Files..."
+                          : `Save ${extraFiles.length} File(s) to PO`}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -458,21 +812,44 @@ export function UploadDispatchModal({
                 </div>
               )}
 
-              {/* Primary CTA */}
-              <div className="flex flex-col sm:flex-row gap-3 pt-1">
+              {/* Action Buttons: Manual ZIP Creation + Reply-All Dispatch */}
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <button
                   type="button"
-                  disabled={submitting || totalCount === 0}
-                  onClick={handleSubmit}
-                  className="flex-1 py-3.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                  disabled={zippingOnly || submitting || totalCount === 0}
+                  onClick={() => handleCreateZipOnly(false)}
+                  className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow cursor-pointer"
                 >
                   <Archive className="w-4 h-4" />
+                  {zippingOnly
+                    ? "Building ZIP..."
+                    : `Make ZIP (${totalCount}) & Download`}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={submitting || zippingOnly || totalCount === 0 || !canReplyAll}
+                  onClick={handleSubmit}
+                  title={
+                    !canReplyAll
+                      ? "Add a Reply-To email in Edit Details or use Make ZIP & Download"
+                      : undefined
+                  }
+                  className="flex-1 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                >
                   <Send className="w-4 h-4" />
                   {submitting
-                    ? "Zipping & Sending Reply-All..."
-                    : `Zip (${totalCount}) & Reply All to Hayleys`}
+                    ? "Zipping & Sending..."
+                    : `Zip (${totalCount}) & Reply All`}
                 </button>
               </div>
+              {!canReplyAll && (
+                <p className="text-[11px] text-slate-500 text-center">
+                  No email thread attached to this manual PO — use{" "}
+                  <strong>Make ZIP &amp; Download</strong> or add a Reply-To email under{" "}
+                  <strong>Edit Details</strong>.
+                </p>
+              )}
             </>
           )}
         </div>
