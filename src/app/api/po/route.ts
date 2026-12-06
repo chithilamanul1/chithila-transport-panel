@@ -70,6 +70,7 @@ export async function POST(request: Request) {
     let containerNo = "";
     let vehicleSize = "";
     let sealNo = "";
+    let transportRefNo = "";
     let notes = "";
     let fromEmail = "";
     let invoiceNumber = "";
@@ -97,6 +98,9 @@ export async function POST(request: Request) {
       containerNo = String(formData.get("containerNo") || formData.get("container_no") || "");
       vehicleSize = String(formData.get("vehicleSize") || formData.get("vehicle_size") || "");
       sealNo = String(formData.get("sealNo") || formData.get("seal_no") || "");
+      transportRefNo = String(
+        formData.get("transportRefNo") || formData.get("transport_ref_no") || ""
+      );
       notes = String(formData.get("notes") || "");
       fromEmail = String(formData.get("fromEmail") || "");
       invoiceNumber = String(formData.get("invoiceNumber") || "");
@@ -129,6 +133,7 @@ export async function POST(request: Request) {
       containerNo = String(body.containerNo || body.container_no || "");
       vehicleSize = String(body.vehicleSize || body.vehicle_size || "");
       sealNo = String(body.sealNo || body.seal_no || "");
+      transportRefNo = String(body.transportRefNo || body.transport_ref_no || "");
       notes = String(body.notes || "");
       fromEmail = String(body.fromEmail || "");
       invoiceNumber = String(body.invoiceNumber || "");
@@ -169,6 +174,7 @@ export async function POST(request: Request) {
       invoice_number: invoiceNumber || null,
       invoice_amount: invoiceAmount,
       payment_status: paymentStatus,
+      transport_ref_no: transportRefNo.trim() || null,
     });
 
     let uploadedCount = 0;

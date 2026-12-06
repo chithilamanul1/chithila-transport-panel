@@ -1,4 +1,67 @@
-import type { CompanySettings, InvoicePayload, PORequestRecord, TripHireRecord } from "./types";
+import type {
+  CompanySettings,
+  InvoicePayload,
+  PORequestRecord,
+  RefLookupBundle,
+  TripHireRecord,
+} from "./types";
+
+function parseInvoiceNoteField(notes: string | null | undefined, prefix: string): string {
+  if (!notes) return "";
+  for (const part of notes.split("|")) {
+    const trimmed = part.trim();
+    if (trimmed.toLowerCase().startsWith(prefix.toLowerCase())) {
+      return trimmed.slice(prefix.length).trim();
+    }
+  }
+  return "";
+}
+
+export function buildInvoicePayloadFromRefBundle(
+  bundle: RefLookupBundle,
+  settings?: CompanySettings | null
+): InvoicePayload {
+  const firstPo = bundle.pos[0] || null;
+  const base = buildDefaultInvoicePayload({
+    po: firstPo,
+    hire: bundle.hire,
+    settings,
+    suggestedRefNo: bundle.transportRefNo,
+  });
+
+  const saved = bundle.invoiceData;
+  const allPoNumbers = Array.from(
+    new Set([
+      ...(saved?.po_numbers
+        ? saved.po_numbers
+            .split(/[\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : []),
+      ...bundle.pos.map((p) => p.po_number).filter(Boolean),
+      ...(bundle.hire?.matched_po_number ? [bundle.hire.matched_po_number] : []),
+    ])
+  );
+
+  const noteInvoiceNo = parseInvoiceNoteField(bundle.hire?.notes, "Invoice No:");
+  const noteBillTo = parseInvoiceNoteField(bundle.hire?.notes, "Bill To:");
+
+  return {
+    ...base,
+    ...(saved || {}),
+    transport_ref_no:
+      saved?.transport_ref_no ||
+      bundle.hire?.transport_ref_no ||
+      firstPo?.transport_ref_no ||
+      bundle.transportRefNo ||
+      base.transport_ref_no,
+    po_numbers: allPoNumbers.join("\n") || saved?.po_numbers || base.po_numbers,
+    invoice_no: saved?.invoice_no || firstPo?.invoice_number || noteInvoiceNo || base.invoice_no,
+    bill_to:
+      saved?.bill_to ||
+      (noteBillTo ? noteBillTo.replace(/,\s*/g, "\n") : base.bill_to),
+  };
+}
 
 export function formatInvoiceDateDdMmYy(isoOrDate?: string | null): string {
   const d = isoOrDate ? new Date(isoOrDate) : new Date();

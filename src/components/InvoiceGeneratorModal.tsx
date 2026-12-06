@@ -3,18 +3,27 @@
 import {
   CheckCircle2,
   Download,
+  ExternalLink,
   Eye,
   FileText,
   Printer,
+  RefreshCw,
   Save,
+  Search,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   buildDefaultInvoicePayload,
+  buildInvoicePayloadFromRefBundle,
   calculateInvoiceTotalBalance,
 } from "@/lib/invoiceDefaults";
-import type { InvoicePayload, PORequestRecord, TripHireRecord } from "@/lib/types";
+import type {
+  InvoicePayload,
+  PORequestRecord,
+  RefLookupBundle,
+  TripHireRecord,
+} from "@/lib/types";
 
 function numInputVal(v: number | null | undefined): string {
   return v === null || v === undefined ? "" : String(v);
@@ -30,23 +39,72 @@ export function InvoiceGeneratorModal({
   po,
   hire,
   suggestedRefNo,
+  initialBundle,
   onClose,
   onSavedToPo,
+  onSavedRecord,
 }: {
   po?: PORequestRecord | null;
   hire?: TripHireRecord | null;
   suggestedRefNo?: string;
+  initialBundle?: RefLookupBundle | null;
   onClose: () => void;
   onSavedToPo?: (updatedPo: PORequestRecord) => Promise<void>;
+  onSavedRecord?: (refNo: string) => Promise<void>;
 }) {
   const [form, setForm] = useState<InvoicePayload>(() =>
-    buildDefaultInvoicePayload({ po, hire, suggestedRefNo })
+    initialBundle
+      ? buildInvoicePayloadFromRefBundle(initialBundle)
+      : buildDefaultInvoicePayload({ po, hire, suggestedRefNo })
   );
-  const [busy, setBusy] = useState<"preview" | "download" | "save" | null>(null);
+  const [activePo, setActivePo] = useState<PORequestRecord | null>(
+    po || initialBundle?.pos[0] || null
+  );
+  const [loadedBundle, setLoadedBundle] = useState<RefLookupBundle | null>(
+    initialBundle || null
+  );
+  const [refSearchQuery, setRefSearchQuery] = useState("");
+  const [recentBundles, setRecentBundles] = useState<RefLookupBundle[]>([]);
+  const [nextAutoRef, setNextAutoRef] = useState(suggestedRefNo || "");
+  const [lookingUpRef, setLookingUpRef] = useState(false);
+
+  const [busy, setBusy] = useState<"preview" | "download" | "save" | "record" | null>(
+    null
+  );
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const fetchRefCatalog = useCallback(async (fillIfEmpty: boolean) => {
+    try {
+      const res = await fetch("/api/ref-lookup");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.nextRefNo) {
+        setNextAutoRef(data.nextRefNo);
+        if (fillIfEmpty) {
+          setForm((prev) =>
+            prev.transport_ref_no.trim()
+              ? prev
+              : { ...prev, transport_ref_no: data.nextRefNo }
+          );
+        }
+      }
+      if (Array.isArray(data.matches)) {
+        setRecentBundles(data.matches);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void fetchRefCatalog(true);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [fetchRefCatalog]);
 
   useEffect(() => {
     return () => {
@@ -56,16 +114,118 @@ export function InvoiceGeneratorModal({
 
   const totalBalance = calculateInvoiceTotalBalance(form);
 
-  async function handleGeneratePdf(mode: "preview" | "download" | "print") {
+  async function handleAssignFreshRef() {
+    setError(null);
+    setLookingUpRef(true);
+    try {
+      const res = await fetch("/api/ref-lookup");
+      const data = await res.json();
+      if (res.ok && data.nextRefNo) {
+        setNextAutoRef(data.nextRefNo);
+        setForm((prev) => ({ ...prev, transport_ref_no: data.nextRefNo }));
+        setBanner(`Set next system Ref No: ${data.nextRefNo}`);
+      }
+    } finally {
+      setLookingUpRef(false);
+    }
+  }
+
+  function applyLoadedBundle(bundle: RefLookupBundle) {
+    const nextForm = buildInvoicePayloadFromRefBundle(bundle);
+    setForm(nextForm);
+    setLoadedBundle(bundle);
+    if (!po && bundle.pos[0]) {
+      setActivePo(bundle.pos[0]);
+    }
+    setBanner(
+      `Loaded saved details for Ref ${bundle.transportRefNo}${
+        bundle.pos[0] ? ` (PO ${bundle.pos[0].po_number})` : ""
+      }.`
+    );
+    setError(null);
+  }
+
+  async function handleLookupByRef(overrideQuery?: string) {
+    const q = (overrideQuery !== undefined ? overrideQuery : refSearchQuery).trim();
+    if (!q) {
+      setError("Type a Ref No (for example: 016 or H.F.Z - 016) to load saved details.");
+      return;
+    }
     setError(null);
     setBanner(null);
-    setBusy(mode === "download" ? "download" : "preview");
+    setLookingUpRef(true);
+    try {
+      const res = await fetch(`/api/ref-lookup?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Could not look up Ref No");
+        return;
+      }
+      const matches = (data.matches || []) as RefLookupBundle[];
+      if (matches.length === 0) {
+        setError(`No saved trip or invoice found for Ref "${q}".`);
+        return;
+      }
+      applyLoadedBundle(matches[0]);
+    } catch {
+      setError("Network error while loading Ref No details.");
+    } finally {
+      setLookingUpRef(false);
+    }
+  }
+
+  async function handleSaveRefRecord() {
+    setError(null);
+    setBanner(null);
+    setBusy("record");
     try {
       const res = await fetch("/api/invoice/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          action: "save_record",
+          poId: activePo?.id,
+          invoice: form,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Failed saving Ref details");
+        return;
+      }
+      if (data.transportRefNo) {
+        setForm((prev) => ({ ...prev, transport_ref_no: data.transportRefNo }));
+      }
+      if (data.nextRefNo) setNextAutoRef(data.nextRefNo);
+      setBanner(
+        `Saved all details under Ref ${data.transportRefNo} (RS ${Number(
+          data.totalBalance || 0
+        ).toLocaleString()}). You can write this Ref No in your book.`
+      );
+      await fetchRefCatalog(false);
+      if (onSavedRecord && data.transportRefNo) {
+        await onSavedRecord(data.transportRefNo);
+      }
+    } catch {
+      setError("Network error while saving Ref record.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleGeneratePdf(mode: "preview" | "download" | "print") {
+    setError(null);
+    setBanner(null);
+    setBusy(mode === "download" ? "download" : "preview");
+    try {
+      const shouldSave = mode === "download" || mode === "print";
+      const res = await fetch("/api/invoice/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
           action: mode === "download" ? "download" : "preview",
+          poId: activePo?.id,
+          saveRecord: shouldSave,
           invoice: form,
         }),
       });
@@ -75,8 +235,19 @@ export function InvoiceGeneratorModal({
         return;
       }
 
+      const usedRef = res.headers.get("X-Transport-Ref-No")?.trim() || form.transport_ref_no;
+      if (usedRef && !form.transport_ref_no.trim()) {
+        setForm((prev) => ({ ...prev, transport_ref_no: usedRef }));
+      }
+
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
+
+      if (shouldSave && usedRef) {
+        setBanner(`Invoice ready & all details saved under Ref ${usedRef}.`);
+        void fetchRefCatalog(false);
+        if (onSavedRecord) void onSavedRecord(usedRef);
+      }
 
       if (mode === "download") {
         const a = document.createElement("a");
@@ -84,8 +255,8 @@ export function InvoiceGeneratorModal({
         const firstPo = form.po_numbers.split(/[\n,;]+/)[0]?.trim();
         a.download = firstPo
           ? `Invoice_${firstPo}.pdf`
-          : form.transport_ref_no
-            ? `Invoice_${form.transport_ref_no.replace(/[^a-zA-Z0-9_-]/g, "")}.pdf`
+          : usedRef
+            ? `Invoice_${usedRef.replace(/[^a-zA-Z0-9_-]/g, "")}.pdf`
             : "Chithila_Invoice.pdf";
         document.body.appendChild(a);
         a.click();
@@ -115,7 +286,8 @@ export function InvoiceGeneratorModal({
   }
 
   async function handleSaveToPo() {
-    if (!po) return;
+    const targetPo = activePo;
+    if (!targetPo) return;
     setError(null);
     setBanner(null);
     setBusy("save");
@@ -125,7 +297,7 @@ export function InvoiceGeneratorModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_to_po",
-          poId: po.id,
+          poId: targetPo.id,
           invoice: form,
         }),
       });
@@ -134,9 +306,15 @@ export function InvoiceGeneratorModal({
         setError(data.error || "Failed saving invoice to PO");
         return;
       }
+      if (data.transportRefNo) {
+        setForm((prev) => ({ ...prev, transport_ref_no: data.transportRefNo }));
+      }
       setBanner(
-        `Saved ${data.fileName} (LKR ${Number(data.totalBalance || 0).toLocaleString()}) onto PO ${po.po_number}!`
+        `Saved ${data.fileName} (Ref ${data.transportRefNo || form.transport_ref_no} • LKR ${Number(
+          data.totalBalance || 0
+        ).toLocaleString()}) onto PO ${targetPo.po_number}!`
       );
+      await fetchRefCatalog(false);
       if (onSavedToPo && data.po) {
         await onSavedToPo(data.po);
       }
@@ -147,6 +325,9 @@ export function InvoiceGeneratorModal({
     }
   }
 
+  const linkedDocs = loadedBundle?.pos.flatMap((p) => p.documents || []) || [];
+  const hireDocs = loadedBundle?.hire?.staged_docs || [];
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full max-w-5xl rounded-t-3xl sm:rounded-2xl max-h-[94vh] overflow-y-auto shadow-2xl">
@@ -155,15 +336,19 @@ export function InvoiceGeneratorModal({
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <FileText className="w-5 h-5 text-blue-600" />
               Make / Print Invoice
-              {po && (
+              {activePo && (
                 <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-xs font-bold border border-blue-200">
-                  PO {po.po_number}
+                  PO {activePo.po_number}
+                </span>
+              )}
+              {form.transport_ref_no.trim() && (
+                <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 text-xs font-bold border border-indigo-200">
+                  {form.transport_ref_no.trim()}
                 </span>
               )}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Fill or edit the details below, check the preview, and print, download PDF,
-              {po ? " or save it to this PO." : " anytime."}
+              Every invoice gets a Reference Number for your handwritten book so you can pull all details later.
             </p>
           </div>
           <button
@@ -178,6 +363,112 @@ export function InvoiceGeneratorModal({
         <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Left Form */}
           <div className="lg:col-span-7 space-y-4 text-xs">
+            {/* Load by Reference Number Bar */}
+            <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-indigo-950 flex items-center gap-1.5">
+                  <Search className="w-3.5 h-3.5 text-indigo-600" />
+                  Load Saved Details by Ref No
+                </span>
+                {nextAutoRef && (
+                  <span className="text-[11px] font-semibold text-indigo-700">
+                    Next Ref: {nextAutoRef}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={refSearchQuery}
+                  onChange={(e) => setRefSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleLookupByRef();
+                    }
+                  }}
+                  placeholder="Type Ref No (e.g. 016 or H.F.Z - 016)"
+                  className="flex-1 min-w-44 px-3 py-1.5 rounded-xl border border-indigo-200 bg-white font-semibold"
+                />
+                <button
+                  type="button"
+                  disabled={lookingUpRef}
+                  onClick={() => handleLookupByRef()}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                >
+                  {lookingUpRef ? "Loading..." : "Load Details"}
+                </button>
+                {recentBundles.length > 0 && (
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const picked = recentBundles.find(
+                        (b) => b.transportRefNo === e.target.value
+                      );
+                      if (picked) {
+                        setRefSearchQuery(picked.transportRefNo);
+                        applyLoadedBundle(picked);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-white font-semibold text-slate-800 max-w-52"
+                  >
+                    <option value="">Recent Ref Nos...</option>
+                    {recentBundles.map((b) => {
+                      const total = calculateInvoiceTotalBalance(
+                        buildInvoicePayloadFromRefBundle(b)
+                      );
+                      const lorry =
+                        b.hire?.vehicle_no || b.pos[0]?.vehicle_no || b.invoiceData?.vehicle_no;
+                      return (
+                        <option key={b.transportRefNo} value={b.transportRefNo}>
+                          {b.transportRefNo}
+                          {lorry ? ` • ${lorry}` : ""}
+                          {total > 0 ? ` • RS ${total.toLocaleString()}` : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </div>
+
+              {loadedBundle && (linkedDocs.length > 0 || hireDocs.length > 0 || loadedBundle.pos.length > 0) && (
+                <div className="pt-1.5 border-t border-indigo-200/80 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {loadedBundle.pos.map((p) => (
+                    <span
+                      key={p.id}
+                      className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 font-bold text-slate-800"
+                    >
+                      PO {p.po_number} ({p.status})
+                    </span>
+                  ))}
+                  {hireDocs.map((d) => (
+                    <a
+                      key={d.id}
+                      href={d.file_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-blue-200 text-blue-700 font-semibold hover:bg-blue-50"
+                    >
+                      {d.file_name}
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  ))}
+                  {linkedDocs.map((d) => (
+                    <a
+                      key={d.id}
+                      href={d.file_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-700 font-semibold hover:bg-emerald-50"
+                    >
+                      {d.file_name}
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Bill To</label>
@@ -211,16 +502,31 @@ export function InvoiceGeneratorModal({
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Transport Ref. NO
-                  </label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block font-bold text-slate-700">
+                      Transport Ref. NO
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAssignFreshRef}
+                      disabled={lookingUpRef}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                      title="Generate next system Ref No"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      New Auto Ref
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={form.transport_ref_no}
                     onChange={(e) => setForm({ ...form, transport_ref_no: e.target.value })}
-                    placeholder="H.F.Z - 015"
-                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 font-bold text-indigo-800"
+                    placeholder={nextAutoRef || "H.F.Z - 016"}
+                    className="w-full px-2.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50/30 font-extrabold text-indigo-800"
                   />
+                  <span className="block text-[10px] text-slate-500 mt-0.5">
+                    System Ref for your book
+                  </span>
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
@@ -510,7 +816,7 @@ export function InvoiceGeneratorModal({
                 type="button"
                 disabled={busy !== null}
                 onClick={() => handleGeneratePdf("preview")}
-                className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Eye className="w-4 h-4 text-blue-600" />
                 {busy === "preview" ? "Loading..." : "Show Preview"}
@@ -519,7 +825,7 @@ export function InvoiceGeneratorModal({
                 type="button"
                 disabled={busy !== null}
                 onClick={() => handleGeneratePdf("print")}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 Print
@@ -528,12 +834,21 @@ export function InvoiceGeneratorModal({
                 type="button"
                 disabled={busy !== null}
                 onClick={() => handleGeneratePdf("download")}
-                className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 {busy === "download" ? "Downloading..." : "Download PDF"}
               </button>
-              {po && (
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handleSaveRefRecord}
+                className="px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                {busy === "record" ? "Saving..." : "Save Details"}
+              </button>
+              {activePo && (
                 <button
                   type="button"
                   disabled={busy !== null}
@@ -541,7 +856,7 @@ export function InvoiceGeneratorModal({
                   className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  {busy === "save" ? "Saving..." : `Save to PO ${po.po_number}`}
+                  {busy === "save" ? "Saving..." : `Save to PO ${activePo.po_number}`}
                 </button>
               )}
             </div>

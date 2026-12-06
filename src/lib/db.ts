@@ -10,11 +10,13 @@ import type {
   DriverDailyUploadRecord,
   GmailTokenRecord,
   HireStagedDoc,
+  InvoicePayload,
   MailProvider,
   PODocumentRecord,
   PORequestRecord,
   POStatus,
   PortalUser,
+  RefLookupBundle,
   SubmissionLogRecord,
   TripHireRecord,
   UserRole,
@@ -128,6 +130,53 @@ export function normalizeSearchQuery(raw: string): string {
     .replace(/^po[\s:\-#]*/i, "")
     .trim()
     .toLowerCase();
+}
+
+export function normalizeTransportRefKey(raw?: string | null): string {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+}
+
+export function extractTransportRefNumber(raw?: string | null): number | null {
+  const m = String(raw || "").trim().match(/(\d+)$/);
+  if (!m) return null;
+  const num = Number(m[1]);
+  return Number.isFinite(num) && num > 0 && num < 100000 ? num : null;
+}
+
+export function doesTransportRefMatch(
+  candidate: string | null | undefined,
+  query: string
+): boolean {
+  const qRaw = query.trim();
+  if (!qRaw || !candidate) return false;
+  const qNorm = normalizeTransportRefKey(qRaw);
+  const cNorm = normalizeTransportRefKey(candidate);
+  if (!qNorm || !cNorm) return false;
+  if (cNorm === qNorm) return true;
+
+  // Numeric shorthand lookup e.g. "16" or "016" matches "H.F.Z - 016"
+  if (/^\d{1,5}$/.test(qRaw)) {
+    const qNum = Number(qRaw);
+    const cNum = extractTransportRefNumber(candidate);
+    if (cNum !== null && cNum === qNum) return true;
+  }
+
+  // Matches trailing prefix+digits ignoring dots/dashes e.g. "hfz 16" -> "HFZ016"
+  const qAlphaNumMatch = qRaw.toUpperCase().replace(/[^A-Z0-9]/g, "").match(/^([A-Z]+)(\d+)$/);
+  const cAlphaNumMatch = cNorm.match(/^([A-Z]+)(\d+)$/);
+  if (
+    qAlphaNumMatch &&
+    cAlphaNumMatch &&
+    qAlphaNumMatch[1] === cAlphaNumMatch[1] &&
+    Number(qAlphaNumMatch[2]) === Number(cAlphaNumMatch[2])
+  ) {
+    return true;
+  }
+
+  return qNorm.length >= 3 && cNorm.includes(qNorm);
 }
 
 function normalizePgDate(val: unknown): string {
@@ -666,7 +715,8 @@ export async function listPORequests(params?: {
   }
 
   if (params?.search?.trim()) {
-    const q = normalizeSearchQuery(params.search);
+    const rawSearch = params.search.trim();
+    const q = normalizeSearchQuery(rawSearch);
     if (q) {
       items = items.filter(
         (p) =>
@@ -674,7 +724,10 @@ export async function listPORequests(params?: {
           p.vehicle_no.toLowerCase().includes(q) ||
           p.ref_no.toLowerCase().includes(q) ||
           p.cusdec_no.toLowerCase().includes(q) ||
-          p.seal_no.toLowerCase().includes(q)
+          p.seal_no.toLowerCase().includes(q) ||
+          (p.invoice_number || "").toLowerCase().includes(q) ||
+          doesTransportRefMatch(p.transport_ref_no, rawSearch) ||
+          doesTransportRefMatch(p.invoice_data?.transport_ref_no, rawSearch)
       );
     }
   }
@@ -1317,6 +1370,7 @@ export interface CreateManualPOInput {
   invoice_number?: string | null;
   invoice_amount?: number | null;
   payment_status?: "UNBILLED" | "INVOICED" | "PAID";
+  transport_ref_no?: string | null;
 }
 
 export async function createManualPORequest(
@@ -1371,9 +1425,14 @@ export async function createManualPORequest(
         : null,
     payment_status: paymentStatus,
     paid_at: paymentStatus === "PAID" ? now : null,
+    transport_ref_no: input.transport_ref_no?.trim() || null,
     created_at: now,
     updated_at: now,
   };
+
+  if (record.transport_ref_no) {
+    await advanceTransportRefIfUsed(record.transport_ref_no).catch(() => undefined);
+  }
 
   const mongo = await getMongoDb();
   if (mongo) {
@@ -1387,8 +1446,8 @@ export async function createManualPORequest(
       `INSERT INTO po_requests (id, po_number, vendor, ref_no, cusdec_no, cusdec_close_on, vehicle_no, container_no,
         vehicle_size, seal_no, mail_provider, gmail_message_id, gmail_thread_id, rfc_message_id, email_subject,
         from_email, to_emails, cc_emails, email_received_at, reminder_count, status, notes,
-        invoice_number, invoice_amount, payment_status, paid_at, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+        invoice_number, invoice_amount, payment_status, paid_at, transport_ref_no, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
        RETURNING *`,
       [
         record.id,
@@ -1417,6 +1476,7 @@ export async function createManualPORequest(
         record.invoice_amount,
         record.payment_status,
         record.paid_at,
+        record.transport_ref_no ?? null,
         record.created_at,
         record.updated_at,
       ]
@@ -2193,13 +2253,41 @@ export function formatTransportRef(seq: number): string {
   return `H.F.Z - ${String(Math.max(1, seq)).padStart(3, "0")}`;
 }
 
+export async function advanceTransportRefIfUsed(refNo?: string | null): Promise<void> {
+  const num = extractTransportRefNumber(refNo);
+  if (!num) return;
+  const settings = await getCompanySettings();
+  const currentSeq = Number(settings.next_transport_ref_seq || 16);
+  if (num >= currentSeq) {
+    await updateCompanySettings({ next_transport_ref_seq: num + 1 }).catch(() => undefined);
+  }
+}
+
 export async function getNextTransportRefSuggestion(): Promise<{
   seq: number;
   refNo: string;
 }> {
-  const settings = await getCompanySettings();
-  const seq = Number(settings.next_transport_ref_seq || 16);
-  return { seq, refNo: formatTransportRef(seq) };
+  const [settings, hires, pos] = await Promise.all([
+    getCompanySettings(),
+    listTripHires("ALL").catch(() => [] as TripHireRecord[]),
+    listPORequests({ status: "ALL" }).catch(() => [] as PORequestRecord[]),
+  ]);
+  let nextSeq = Number(settings.next_transport_ref_seq || 16);
+
+  for (const h of hires) {
+    const num = extractTransportRefNumber(h.transport_ref_no);
+    if (num !== null && num >= nextSeq) {
+      nextSeq = num + 1;
+    }
+  }
+  for (const p of pos) {
+    const num1 = extractTransportRefNumber(p.transport_ref_no);
+    const num2 = extractTransportRefNumber(p.invoice_data?.transport_ref_no);
+    if (num1 !== null && num1 >= nextSeq) nextSeq = num1 + 1;
+    if (num2 !== null && num2 >= nextSeq) nextSeq = num2 + 1;
+  }
+
+  return { seq: nextSeq, refNo: formatTransportRef(nextSeq) };
 }
 
 function mapPgHireRow(row: Record<string, unknown>): TripHireRecord {
@@ -2499,5 +2587,223 @@ export async function deleteTripHire(id: string): Promise<TripHireRecord | null>
     if (idx === -1) return null;
     const [removed] = store.trip_hires.splice(idx, 1);
     return removed;
+  });
+}
+
+function parseInvoiceDateToIsoDate(ddmmyy?: string | null): string {
+  const raw = String(ddmmyy || "").trim();
+  const m = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (!m) return new Date().toISOString().slice(0, 10);
+  const dd = m[1].padStart(2, "0");
+  const mm = m[2].padStart(2, "0");
+  const yyyy = m[3].length === 2 ? `20${m[3]}` : m[3];
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export async function upsertTripHireFromInvoice(params: {
+  invoice: InvoicePayload;
+  matchedPo?: PORequestRecord | null;
+  autoInvoiceDocId?: string | null;
+  createdBy?: string;
+}): Promise<TripHireRecord | null> {
+  const refNo = params.invoice.transport_ref_no?.trim();
+  if (!refNo) return null;
+
+  const hires = await listTripHires("ALL");
+  const normRef = normalizeTransportRefKey(refNo);
+  const existing = hires.find(
+    (h) => normalizeTransportRefKey(h.transport_ref_no) === normRef
+  );
+
+  const poNumText =
+    params.matchedPo?.po_number ||
+    params.invoice.po_numbers
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .find(Boolean) ||
+    null;
+
+  const inv = params.invoice;
+  const tripDate = parseInvoiceDateToIsoDate(inv.invoice_date);
+  const noteParts = [
+    inv.invoice_no?.trim() ? `Invoice No: ${inv.invoice_no.trim()}` : "",
+    inv.bill_to?.trim() && inv.bill_to.trim() !== "ADVANTIS FREE ZONE\nIPZ\nKATUNAYAKE"
+      ? `Bill To: ${inv.bill_to.trim().replace(/\n+/g, ", ")}`
+      : "",
+  ].filter(Boolean);
+
+  if (existing) {
+    return updateTripHire(existing.id, {
+      transport_ref_no: refNo,
+      cusdec_no: inv.cusdec_no || existing.cusdec_no,
+      trip_date: existing.trip_date || tripDate,
+      vehicle_no: inv.vehicle_no || existing.vehicle_no,
+      container_no: inv.container_no || existing.container_no,
+      shipper: inv.shipper || existing.shipper,
+      transport_from: inv.transport_from || existing.transport_from,
+      transport_to: inv.transport_to || existing.transport_to,
+      start_date: inv.start_date || existing.start_date,
+      start_time: inv.start_time || existing.start_time,
+      end_date: inv.end_date || existing.end_date,
+      end_time: inv.end_time || existing.end_time,
+      total_km: inv.total_km || existing.total_km,
+      transport_charge: inv.transport_charge ?? existing.transport_charge,
+      stuffing_charges: inv.stuffing_charges ?? existing.stuffing_charges,
+      express_way_charges: inv.express_way_charges ?? existing.express_way_charges,
+      boi_charges: inv.boi_charges ?? existing.boi_charges,
+      cargo_charges: inv.cargo_charges ?? existing.cargo_charges,
+      other_charge_label: inv.other_charge_label || existing.other_charge_label,
+      other_charge_amount: inv.other_charge_amount ?? existing.other_charge_amount,
+      deduction: inv.deduction ?? existing.deduction,
+      notes: noteParts.length ? noteParts.join(" | ") : existing.notes,
+      matched_po_id: params.matchedPo?.id || existing.matched_po_id,
+      matched_po_number: poNumText || existing.matched_po_number,
+      auto_invoice_doc_id: params.autoInvoiceDocId || existing.auto_invoice_doc_id,
+      status:
+        params.autoInvoiceDocId || existing.auto_invoice_doc_id
+          ? "INVOICE_GENERATED"
+          : params.matchedPo
+            ? "MATCHED"
+            : existing.status,
+    });
+  }
+
+  const created = await createTripHire({
+    transport_ref_no: refNo,
+    cusdec_no: inv.cusdec_no || "",
+    trip_date: tripDate,
+    vehicle_no: inv.vehicle_no || "",
+    container_no: inv.container_no || "",
+    shipper: inv.shipper || "H.F.Z.",
+    transport_from: inv.transport_from || "",
+    transport_to: inv.transport_to || "",
+    start_date: inv.start_date || "",
+    start_time: inv.start_time || "",
+    end_date: inv.end_date || "",
+    end_time: inv.end_time || "",
+    total_km: inv.total_km || "",
+    transport_charge: inv.transport_charge ?? null,
+    stuffing_charges: inv.stuffing_charges ?? null,
+    express_way_charges: inv.express_way_charges ?? null,
+    boi_charges: inv.boi_charges ?? null,
+    cargo_charges: inv.cargo_charges ?? null,
+    other_charge_label: inv.other_charge_label || "",
+    other_charge_amount: inv.other_charge_amount ?? null,
+    deduction: inv.deduction ?? null,
+    notes: noteParts.length ? noteParts.join(" | ") : null,
+    staged_docs: [],
+    created_by: params.createdBy || "Admin",
+  });
+
+  if (params.matchedPo || poNumText || params.autoInvoiceDocId) {
+    return (
+      (await updateTripHire(created.id, {
+        matched_po_id: params.matchedPo?.id || null,
+        matched_po_number: poNumText,
+        auto_invoice_doc_id: params.autoInvoiceDocId || null,
+        status: params.autoInvoiceDocId
+          ? "INVOICE_GENERATED"
+          : params.matchedPo
+            ? "MATCHED"
+            : "WAITING_FOR_PO",
+      })) || created
+    );
+  }
+
+  return created;
+}
+
+export type { RefLookupBundle };
+
+export async function lookupByReferenceNumber(
+  query: string
+): Promise<RefLookupBundle[]> {
+  const q = query.trim();
+  const [hires, pos] = await Promise.all([
+    listTripHires("ALL"),
+    listPORequests({ status: "ALL" }),
+  ]);
+
+  const groups = new Map<string, RefLookupBundle>();
+
+  function ensureGroup(refNo: string): RefLookupBundle {
+    const key = normalizeTransportRefKey(refNo) || refNo;
+    const existing = groups.get(key);
+    if (existing) return existing;
+    const entry: RefLookupBundle = {
+      transportRefNo: refNo.trim(),
+      hire: null,
+      pos: [],
+      invoiceData: null,
+    };
+    groups.set(key, entry);
+    return entry;
+  }
+
+  for (const h of hires) {
+    if (!q || doesTransportRefMatch(h.transport_ref_no, q) || doesTransportRefMatch(h.cusdec_no, q)) {
+      const g = ensureGroup(h.transport_ref_no);
+      g.hire = h;
+      if (h.matched_po_id) {
+        const linked = pos.find((p) => p.id === h.matched_po_id);
+        if (linked && !g.pos.some((p) => p.id === linked.id)) {
+          g.pos.push(linked);
+          if (!g.invoiceData && linked.invoice_data) {
+            g.invoiceData = linked.invoice_data;
+          }
+        }
+      }
+    }
+  }
+
+  for (const p of pos) {
+    const refCandidate =
+      p.transport_ref_no?.trim() || p.invoice_data?.transport_ref_no?.trim() || "";
+    const matchedByRef = refCandidate && (!q || doesTransportRefMatch(refCandidate, q));
+    const matchedByOther =
+      q &&
+      (doesTransportRefMatch(p.ref_no, q) ||
+        p.po_number.toLowerCase().includes(q.toLowerCase()) ||
+        (p.invoice_number || "").toLowerCase().includes(q.toLowerCase()));
+
+    if (matchedByRef || matchedByOther) {
+      const groupLabel = refCandidate || p.ref_no || `PO ${p.po_number}`;
+      const g = ensureGroup(groupLabel);
+      if (!g.pos.some((x) => x.id === p.id)) {
+        g.pos.push(p);
+      }
+      if (!g.hire) {
+        const linkedHire =
+          hires.find((h) => h.matched_po_id === p.id) ||
+          (refCandidate
+            ? hires.find(
+                (h) =>
+                  normalizeTransportRefKey(h.transport_ref_no) ===
+                  normalizeTransportRefKey(refCandidate)
+              )
+            : undefined);
+        if (linkedHire) g.hire = linkedHire;
+      }
+      if (!g.invoiceData && p.invoice_data) {
+        g.invoiceData = p.invoice_data;
+      }
+    }
+  }
+
+  const all = Array.from(groups.values());
+  if (!q) {
+    return all.sort((a, b) => {
+      const nA = extractTransportRefNumber(a.transportRefNo) ?? 0;
+      const nB = extractTransportRefNumber(b.transportRefNo) ?? 0;
+      return nB - nA;
+    });
+  }
+
+  // Exact normalized Ref matches first
+  const qNorm = normalizeTransportRefKey(q);
+  return all.sort((a, b) => {
+    const aExact = normalizeTransportRefKey(a.transportRefNo) === qNorm ? 0 : 1;
+    const bExact = normalizeTransportRefKey(b.transportRefNo) === qNorm ? 0 : 1;
+    return aExact - bExact;
   });
 }

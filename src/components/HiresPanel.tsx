@@ -75,10 +75,11 @@ export function HiresPanel({
   const [manualPoSelects, setManualPoSelects] = useState<Record<string, string>>({});
   const [linkingHireId, setLinkingHireId] = useState<string | null>(null);
   const [invoiceHire, setInvoiceHire] = useState<TripHireRecord | null>(null);
+  const [searchRef, setSearchRef] = useState("");
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadHires = useCallback(async () => {
+  const loadHires = useCallback(async (forceNextRef = false) => {
     setLoading(true);
     try {
       const res = await fetch("/api/hires");
@@ -86,7 +87,7 @@ export function HiresPanel({
         const data = await res.json();
         setHires(data.hires || []);
         if (data.suggestedRefNo) {
-          setTransportRefNo((prev) => prev || data.suggestedRefNo);
+          setTransportRefNo((prev) => (forceNextRef ? data.suggestedRefNo : prev || data.suggestedRefNo));
         }
       }
     } finally {
@@ -171,7 +172,7 @@ export function HiresPanel({
       setQueuedDocs([]);
       setTransportRefNo("");
       setShowCreate(false);
-      await Promise.all([loadHires(), onRefreshAll()]);
+      await Promise.all([loadHires(true), onRefreshAll()]);
     } finally {
       setSaving(false);
     }
@@ -244,6 +245,25 @@ export function HiresPanel({
   }
 
   const waitingCount = hires.filter((h) => h.status === "WAITING_FOR_PO").length;
+  const filteredHires = searchRef.trim()
+    ? hires.filter((h) => {
+        const q = searchRef.trim().toLowerCase();
+        const digitsOnly = q.replace(/[^0-9]/g, "");
+        const refNorm = h.transport_ref_no.toLowerCase();
+        const refNum = refNorm.match(/(\d+)\s*$/)?.[1];
+        const refNumMatch =
+          digitsOnly.length > 0 &&
+          refNum !== undefined &&
+          Number(refNum) === Number(digitsOnly);
+        return (
+          refNorm.includes(q) ||
+          refNumMatch ||
+          (h.cusdec_no || "").toLowerCase().includes(q) ||
+          (h.vehicle_no || "").toLowerCase().includes(q) ||
+          (h.matched_po_number || "").toLowerCase().includes(q)
+        );
+      })
+    : hires;
 
   return (
     <div className="space-y-6">
@@ -281,13 +301,30 @@ export function HiresPanel({
           </button>
           <button
             type="button"
-            onClick={loadHires}
+            onClick={() => loadHires(false)}
             className="p-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </button>
         </div>
       </div>
+
+      {hires.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={searchRef}
+            onChange={(e) => setSearchRef(e.target.value)}
+            placeholder="Filter trips by Ref No (e.g. 016 or H.F.Z - 016), Cusdec, Lorry, or PO..."
+            className="w-full sm:w-96 px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold"
+          />
+          {searchRef.trim() && (
+            <span className="text-xs text-slate-500 font-semibold">
+              Showing {filteredHires.length} of {hires.length} trip(s)
+            </span>
+          )}
+        </div>
+      )}
 
       {banner && (
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold">
@@ -647,7 +684,7 @@ export function HiresPanel({
         </div>
       ) : (
         <div className="space-y-3">
-          {hires.map((hire) => {
+          {filteredHires.map((hire) => {
             const total = calculateInvoiceTotalBalance(hire);
             const linkedPo = hire.matched_po_id
               ? pos.find((p) => p.id === hire.matched_po_id)
@@ -812,6 +849,9 @@ export function HiresPanel({
         <InvoiceGeneratorModal
           hire={invoiceHire}
           onClose={() => setInvoiceHire(null)}
+          onSavedRecord={async () => {
+            await loadHires(false);
+          }}
         />
       )}
     </div>

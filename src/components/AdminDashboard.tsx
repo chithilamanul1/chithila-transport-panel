@@ -31,12 +31,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { filterPORequests } from "@/lib/poFilters";
-import {
-  getPoDocChecklist,
-  type PORequestRecord,
-  type PaymentStatus,
-  type PublicPortalUser,
-} from "@/lib/types";
+import type { PORequestRecord, PaymentStatus, PublicPortalUser, RefLookupBundle } from "@/lib/types";
+import { getPoDocChecklist } from "@/lib/types";
 import { AddManualPOModal } from "./AddManualPOModal";
 import { DriversPanel } from "./DriversPanel";
 import { HiresPanel } from "./HiresPanel";
@@ -44,6 +40,7 @@ import { ImportPastZipsModal } from "./ImportPastZipsModal";
 import { InstallAppButton } from "./InstallAppButton";
 import { InvoiceGeneratorModal } from "./InvoiceGeneratorModal";
 import { MonthlySheetPanel } from "./MonthlySheetPanel";
+import { RefLookupModal } from "./RefLookupModal";
 import { StatusBadge } from "./StatusBadge";
 import { UploadDispatchModal } from "./UploadDispatchModal";
 import { WhatsAppAIModal } from "./WhatsAppAIModal";
@@ -149,6 +146,8 @@ export function AdminDashboard({
   const [selectedPo, setSelectedPo] = useState<PORequestRecord | null>(null);
   const [previewZipPo, setPreviewZipPo] = useState<PORequestRecord | null>(null);
   const [showManualInvoice, setShowManualInvoice] = useState(false);
+  const [invoicePrefillBundle, setInvoicePrefillBundle] = useState<RefLookupBundle | null>(null);
+  const [showRefLookup, setShowRefLookup] = useState(false);
   const [showAddManualPo, setShowAddManualPo] = useState(false);
   const [showImportZips, setShowImportZips] = useState(false);
 
@@ -844,11 +843,22 @@ export function AdminDashboard({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowManualInvoice(true)}
+                    onClick={() => {
+                      setInvoicePrefillBundle(null);
+                      setShowManualInvoice(true);
+                    }}
                     className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5" />
                     Make Invoice
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRefLookup(true)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    Find by Ref No
                   </button>
                   <a
                     href={exportCsvUrl}
@@ -1217,7 +1227,33 @@ export function AdminDashboard({
 
       {showManualInvoice && (
         <InvoiceGeneratorModal
-          onClose={() => setShowManualInvoice(false)}
+          initialBundle={invoicePrefillBundle}
+          onClose={() => {
+            setShowManualInvoice(false);
+            setInvoicePrefillBundle(null);
+          }}
+          onSavedToPo={async () => {
+            await fetchPOs();
+          }}
+          onSavedRecord={async () => {
+            await fetchPOs();
+          }}
+        />
+      )}
+
+      {showRefLookup && (
+        <RefLookupModal
+          onClose={() => setShowRefLookup(false)}
+          onOpenPo={(po) => {
+            setShowRefLookup(false);
+            setSelectedPo(po);
+            if (po.status === "SUBMITTED") setPoTab("SUBMITTED");
+          }}
+          onOpenInvoiceFromBundle={(bundle) => {
+            setShowRefLookup(false);
+            setInvoicePrefillBundle(bundle);
+            setShowManualInvoice(true);
+          }}
         />
       )}
 

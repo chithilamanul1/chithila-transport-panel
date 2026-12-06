@@ -223,6 +223,13 @@ export interface TripHireRecord {
   updated_at: string;
 }
 
+export interface RefLookupBundle {
+  transportRefNo: string;
+  hire: TripHireRecord | null;
+  pos: PORequestRecord[];
+  invoiceData: InvoicePayload | null;
+}
+
 export interface CompanySettings {
   id: string;
   company_name: string;

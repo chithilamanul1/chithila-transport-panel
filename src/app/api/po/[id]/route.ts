@@ -48,6 +48,12 @@ export async function PATCH(
       container_no: body.container_no !== undefined ? String(body.container_no) : undefined,
       vehicle_size: body.vehicle_size !== undefined ? String(body.vehicle_size) : undefined,
       seal_no: body.seal_no !== undefined ? String(body.seal_no) : undefined,
+      transport_ref_no:
+        body.transport_ref_no !== undefined
+          ? body.transport_ref_no
+            ? String(body.transport_ref_no)
+            : null
+          : undefined,
       vendor: body.vendor !== undefined ? String(body.vendor) : undefined,
       notes: body.notes !== undefined ? String(body.notes) : undefined,
       from_email: body.from_email !== undefined ? String(body.from_email) : undefined,

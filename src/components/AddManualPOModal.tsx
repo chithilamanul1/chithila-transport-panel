@@ -11,9 +11,19 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  buildInvoicePayloadFromRefBundle,
+  calculateInvoiceTotalBalance,
+} from "@/lib/invoiceDefaults";
 import { enhanceDocumentImage } from "@/lib/scanEnhance";
-import { DOC_TYPES, type DocType, type PORequestRecord, type PaymentStatus } from "@/lib/types";
+import {
+  DOC_TYPES,
+  type DocType,
+  type PORequestRecord,
+  type PaymentStatus,
+  type RefLookupBundle,
+} from "@/lib/types";
 
 interface QueuedManualFile {
   file: File;
@@ -53,6 +63,9 @@ export function AddManualPOModal({
   const [refNo, setRefNo] = useState("");
   const [cusdecNo, setCusdecNo] = useState("");
   const [sealNo, setSealNo] = useState("");
+  const [transportRefNo, setTransportRefNo] = useState("");
+  const [recentRefs, setRecentRefs] = useState<RefLookupBundle[]>([]);
+  const [refLookupBusy, setRefLookupBusy] = useState(false);
   const [containerNo, setContainerNo] = useState("");
   const [vehicleSize, setVehicleSize] = useState("");
   const [notes, setNotes] = useState("");
@@ -79,6 +92,65 @@ export function AddManualPOModal({
     zipUrl: string;
     includedFiles: string[];
   } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/ref-lookup")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.nextRefNo) {
+          setTransportRefNo((prev) => prev || data.nextRefNo);
+        }
+        if (Array.isArray(data.matches)) {
+          setRecentRefs(data.matches);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function applyRefBundleDetails(queryOrBundle: string | RefLookupBundle) {
+    setError(null);
+    let picked: RefLookupBundle | undefined =
+      typeof queryOrBundle === "string" ? undefined : queryOrBundle;
+
+    if (typeof queryOrBundle === "string") {
+      const q = queryOrBundle.trim();
+      if (!q) return;
+      setRefLookupBusy(true);
+      try {
+        const res = await fetch(`/api/ref-lookup?q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.matches) && data.matches.length > 0) {
+          picked = data.matches[0];
+        } else {
+          setError(`No saved trip/invoice found for Ref "${q}".`);
+          return;
+        }
+      } finally {
+        setRefLookupBusy(false);
+      }
+    }
+
+    if (!picked) return;
+    const inv = buildInvoicePayloadFromRefBundle(picked);
+    const total = calculateInvoiceTotalBalance(inv);
+    setTransportRefNo(inv.transport_ref_no || picked.transportRefNo);
+    if (inv.vehicle_no) setVehicleNo(inv.vehicle_no);
+    if (inv.cusdec_no) setCusdecNo(inv.cusdec_no);
+    if (inv.container_no) setContainerNo(inv.container_no);
+    if (inv.invoice_no) setInvoiceNumber(inv.invoice_no);
+    if (total > 0) {
+      setInvoiceAmount(String(total));
+      if (paymentStatus === "UNBILLED") setPaymentStatus("INVOICED");
+    }
+    setDetectBanner(
+      `Loaded saved details from Ref ${inv.transport_ref_no || picked.transportRefNo}.`
+    );
+  }
 
   async function tryExtractFromInvoice(file: File) {
     setDetecting(true);
@@ -149,6 +221,7 @@ export function AddManualPOModal({
       fd.set("refNo", refNo);
       fd.set("cusdecNo", cusdecNo);
       fd.set("sealNo", sealNo);
+      if (transportRefNo.trim()) fd.set("transportRefNo", transportRefNo.trim());
       fd.set("containerNo", containerNo);
       fd.set("vehicleSize", vehicleSize);
       fd.set("notes", notes);
@@ -313,18 +386,62 @@ export function AddManualPOModal({
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Seal No
-                  </label>
-                  <input
-                    type="text"
-                    value={sealNo}
-                    onChange={(e) => setSealNo(e.target.value)}
-                    placeholder="e.g. SEAL"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Seal No
+                    </label>
+                    <input
+                      type="text"
+                      value={sealNo}
+                      onChange={(e) => setSealNo(e.target.value)}
+                      placeholder="e.g. SEAL"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-indigo-950">
+                        System Ref No (for handwritten book &amp; auto-fill)
+                      </label>
+                      {recentRefs.length > 0 && (
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const found = recentRefs.find(
+                              (b) => b.transportRefNo === e.target.value
+                            );
+                            if (found) void applyRefBundleDetails(found);
+                          }}
+                          className="text-xs px-2 py-1 rounded-lg border border-indigo-200 bg-white font-semibold"
+                        >
+                          <option value="">Fill from saved Ref No...</option>
+                          {recentRefs.map((b) => (
+                            <option key={b.transportRefNo} value={b.transportRefNo}>
+                              {b.transportRefNo}
+                              {b.hire?.vehicle_no ? ` • ${b.hire.vehicle_no}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={transportRefNo}
+                        onChange={(e) => setTransportRefNo(e.target.value)}
+                        placeholder="e.g. H.F.Z - 016"
+                        className="flex-1 px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm font-bold text-indigo-800"
+                      />
+                      <button
+                        type="button"
+                        disabled={refLookupBusy || !transportRefNo.trim()}
+                        onClick={() => applyRefBundleDetails(transportRefNo)}
+                        className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {refLookupBusy ? "Loading..." : "Load Ref Details"}
+                      </button>
+                    </div>
+                  </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
