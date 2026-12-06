@@ -2,7 +2,11 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import nodemailer from "nodemailer";
 import { upsertPORequestFromEmail } from "./db";
-import { buildReplyRecipients } from "./gmail";
+import {
+  buildReplyRecipients,
+  formatRfcMessageId,
+  type InlineLogoAttachment,
+} from "./gmail";
 import {
   detectIsReminderEmail,
   parseAdvantisEmailHtml,
@@ -150,42 +154,77 @@ export async function sendTitanReplyAll(params: {
   subject: string;
   text: string;
   html: string;
-  zipFilename: string;
-  zipBuffer: Buffer;
+  zipFilename?: string;
+  zipBuffer?: Buffer;
+  toOverride?: string[];
+  ccOverride?: string[];
+  inlineLogo?: InlineLogoAttachment;
 }): Promise<{ messageId: string; to: string[]; cc: string[] }> {
   if (!isTitanMailConfigured()) {
     throw new Error("Titan Mail is not configured. Set TITAN_ENABLED=true, TITAN_EMAIL, and TITAN_PASSWORD.");
   }
 
   const titanEmail = process.env.TITAN_EMAIL!.trim();
-  const { to, cc } = buildReplyRecipients(params.po, titanEmail);
+  const { to, cc } = buildReplyRecipients(params.po, titanEmail, {
+    to: params.toOverride,
+    cc: params.ccOverride,
+  });
+  if (!to.length) {
+    throw new Error("Recipient (To) email address is missing. Add a To address and try again.");
+  }
+
+  const rfcReplyId = formatRfcMessageId(params.po.rfc_message_id);
 
   const transporter = nodemailer.createTransport({
     host: process.env.TITAN_SMTP_HOST || "smtp.titan.email",
     port: Number(process.env.TITAN_SMTP_PORT || 465),
     secure: Number(process.env.TITAN_SMTP_PORT || 465) === 465,
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 30_000,
     auth: {
       user: titanEmail,
       pass: process.env.TITAN_PASSWORD!,
     },
   });
 
+  const attachments: Array<{
+    filename: string;
+    content: Buffer;
+    contentType: string;
+    cid?: string;
+    contentDisposition?: "inline" | "attachment";
+  }> = [];
+
+  if (params.inlineLogo) {
+    attachments.push({
+      filename: params.inlineLogo.filename,
+      content: params.inlineLogo.content,
+      contentType: params.inlineLogo.mimeType,
+      cid: params.inlineLogo.cid,
+      contentDisposition: "inline",
+    });
+  }
+
+  if (params.zipFilename && params.zipBuffer) {
+    attachments.push({
+      filename: params.zipFilename,
+      content: params.zipBuffer,
+      contentType: "application/zip",
+      contentDisposition: "attachment",
+    });
+  }
+
   const info = await transporter.sendMail({
     from: `"Chithila Transport Services" <${titanEmail}>`,
     to,
     cc: cc.length ? cc : undefined,
     subject: params.subject,
-    inReplyTo: params.po.rfc_message_id || undefined,
-    references: params.po.rfc_message_id || undefined,
+    inReplyTo: rfcReplyId || undefined,
+    references: rfcReplyId || undefined,
     text: params.text,
     html: params.html,
-    attachments: [
-      {
-        filename: params.zipFilename,
-        content: params.zipBuffer,
-        contentType: "application/zip",
-      },
-    ],
+    attachments,
   });
 
   return {

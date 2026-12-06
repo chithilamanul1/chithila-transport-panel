@@ -22,11 +22,24 @@ export function buildReplyEmailContent(params: {
   documents?: PODocumentRecord[];
   customNote?: string;
   previewOrigin?: string;
+  appOrigin?: string;
+  logoCid?: string;
+  subjectOverride?: string;
 }): { subject: string; text: string; html: string } {
-  const { po, settings, documents = [], customNote, previewOrigin } = params;
+  const {
+    po,
+    settings,
+    documents = [],
+    customNote,
+    previewOrigin,
+    appOrigin,
+    logoCid,
+    subjectOverride,
+  } = params;
 
   const origSubject = po.email_subject?.trim() || `CHITHILA PO REPORT - PO ${po.po_number}`;
-  const subject = /^re:/i.test(origSubject) ? origSubject : `Re: ${origSubject}`;
+  const defaultSubject = /^re:/i.test(origSubject) ? origSubject : `Re: ${origSubject}`;
+  const subject = subjectOverride?.trim() ? subjectOverride.trim() : defaultSubject;
 
   const docSummaryList = Array.from(
     new Set(documents.map((d) => getDocTypeLabel(d.doc_type, d.custom_label)))
@@ -70,8 +83,16 @@ export function buildReplyEmailContent(params: {
   const baseOrigin =
     previewOrigin !== undefined
       ? previewOrigin
-      : (process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk").replace(/\/$/, "");
-  const resolvedLogoUrl = rawLogo.startsWith("/") ? `${baseOrigin}${rawLogo}` : rawLogo;
+      : (
+          appOrigin ||
+          process.env.NEXT_PUBLIC_APP_URL ||
+          "https://transport.seranex.lk"
+        ).replace(/\/$/, "");
+  const resolvedLogoUrl = logoCid
+    ? `cid:${logoCid}`
+    : rawLogo.startsWith("/")
+      ? `${baseOrigin}${rawLogo}`
+      : rawLogo;
   const { first: firstName, rest: lastName } = splitNameTwoTone(settings.signatory_name);
 
   const docBadgesHtml =

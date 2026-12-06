@@ -16,7 +16,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 import { enhanceDocumentImage } from "@/lib/scanEnhance";
 import {
   DOC_TYPES,
@@ -104,6 +105,26 @@ export function UploadDispatchModal({
   const [error, setError] = useState<string | null>(null);
 
   const [showPreview, setShowPreview] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [replyToInput, setReplyToInput] = useState(
+    po.from_email?.trim() || ""
+  );
+  const [replyCcInput, setReplyCcInput] = useState(
+    Array.from(new Set([...(po.to_emails || []), ...(po.cc_emails || [])]))
+      .filter((e) => e && e.toLowerCase() !== (po.from_email || "").trim().toLowerCase())
+      .join(", ")
+  );
+  const [replySubjectInput, setReplySubjectInput] = useState(() => {
+    const raw = po.email_subject?.trim() || `CHITHILA PO REPORT - PO ${po.po_number}`;
+    return /^re:/i.test(raw) ? raw : `Re: ${raw}`;
+  });
+  const [deliveryProvider, setDeliveryProvider] = useState<"auto" | "gmail" | "titan">("auto");
+  const [providerStatus, setProviderStatus] = useState<{
+    demoMode: boolean;
+    gmailConnectedEmail: string | null;
+    titanConfigured: boolean;
+    titanEmail: string | null;
+  } | null>(null);
   const [previewData, setPreviewData] = useState<{
     subject: string;
     recipients: { to: string[]; cc: string[] };
@@ -127,18 +148,65 @@ export function UploadDispatchModal({
     emailPreview: { subject: string; to: string[]; cc: string[]; html: string };
   } | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/email-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ poId: po.id, notes: po.notes || "" }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.availableProviders) {
+          setProviderStatus(data.availableProviders);
+        }
+        if (data.recipients?.to?.length) {
+          setReplyToInput(data.recipients.to.join(", "));
+        }
+        if (data.recipients?.cc) {
+          setReplyCcInput(data.recipients.cc.join(", "));
+        }
+        if (data.subject) {
+          setReplySubjectInput(data.subject);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [po.id, po.notes]);
+
   async function loadEmailPreview() {
-    setShowPreview((v) => !v);
-    if (!previewData) {
+    const nextOpen = !showPreview;
+    setShowPreview(nextOpen);
+    if (!nextOpen) return;
+
+    setPreviewLoading(true);
+    try {
       const res = await fetch("/api/email-preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ poId: currentPo.id, notes }),
+        body: JSON.stringify({
+          poId: currentPo.id,
+          notes,
+          deliveryProvider,
+          toEmails: replyToInput,
+          ccEmails: replyCcInput,
+          subject: replySubjectInput,
+        }),
       });
       if (res.ok) {
         const data = await res.json();
         setPreviewData(data);
+        if (data.availableProviders) {
+          setProviderStatus(data.availableProviders);
+        }
       }
+    } catch {
+      setError("Could not load email preview.");
+    } finally {
+      setPreviewLoading(false);
     }
   }
 
@@ -187,10 +255,15 @@ export function UploadDispatchModal({
         return;
       }
       setCurrentPo(data.po);
+      if (editFromEmail.trim()) {
+        setReplyToInput(editFromEmail.trim());
+      }
       setPreviewData(null);
       setShowEditDetails(false);
       setInfoBanner("Updated PO & invoice tracking details.");
       await onUpdated();
+    } catch {
+      setError("Network error while saving PO details.");
     } finally {
       setSavingDetails(false);
     }
@@ -215,22 +288,32 @@ export function UploadDispatchModal({
       }
       await onUpdated();
       onClose();
+    } catch {
+      setError("Network error while deleting PO.");
     } finally {
       setDeletingPo(false);
     }
   }
 
   async function handleRemoveStagedDoc(docId: string) {
-    const res = await fetch(
-      `/api/po/${currentPo.id}/stage?docId=${encodeURIComponent(docId)}`,
-      { method: "DELETE" }
-    );
-    if (res.ok) {
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/po/${currentPo.id}/stage?docId=${encodeURIComponent(docId)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "Could not remove document.");
+        return;
+      }
       setCurrentPo((prev) => ({
         ...prev,
         documents: (prev.documents || []).filter((d) => d.id !== docId),
       }));
       await onUpdated();
+    } catch {
+      setError("Network error while removing document.");
     }
   }
 
@@ -347,6 +430,8 @@ export function UploadDispatchModal({
       setCurrentPo(data.po);
       setInfoBanner(`PO ${currentPo.po_number} marked as Submitted.`);
       await onUpdated();
+    } catch {
+      setError("Network error while marking PO as sent.");
     } finally {
       setMarkingSubmitted(false);
     }
@@ -360,6 +445,10 @@ export function UploadDispatchModal({
       const fd = new FormData();
       fd.set("poId", currentPo.id);
       fd.set("includeStaged", "true");
+      fd.set("deliveryProvider", deliveryProvider);
+      if (replyToInput.trim()) fd.set("toEmails", replyToInput.trim());
+      fd.set("ccEmails", replyCcInput.trim());
+      if (replySubjectInput.trim()) fd.set("subject", replySubjectInput.trim());
       appendQueuedFilesToFormData(fd);
 
       const res = await fetch("/api/submit-po", {
@@ -368,10 +457,19 @@ export function UploadDispatchModal({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.zipUrl && data.zipFilename) {
+          setZipSuccess({
+            zipFilename: data.zipFilename,
+            zipUrl: data.zipUrl,
+            zipSizeBytes: 0,
+            includedFiles: [],
+          });
+        }
         setError(data.error || "Failed to bundle ZIP and send Reply-All");
         return;
       }
 
+      if (data.po) setCurrentPo(data.po);
       setSubmitSuccess(data);
       setExtraFiles([]);
       await onUpdated();
@@ -384,14 +482,19 @@ export function UploadDispatchModal({
 
   const stagedCount = currentPo.documents?.length || 0;
   const totalCount = stagedCount + extraFiles.length;
-  const canReplyAll = Boolean(currentPo.from_email?.trim()) || demoMode;
+  const hasAnySender =
+    demoMode ||
+    Boolean(providerStatus?.demoMode) ||
+    Boolean(providerStatus?.gmailConnectedEmail) ||
+    Boolean(providerStatus?.titanConfigured);
+  const canReplyAll = Boolean(replyToInput.trim() || currentPo.from_email?.trim()) || demoMode;
   const checklist = getPoDocChecklist(currentPo);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full max-w-2xl rounded-t-3xl sm:rounded-2xl max-h-[92vh] overflow-y-auto shadow-2xl">
+      <div className="bg-white w-full max-w-2xl rounded-t-3xl sm:rounded-2xl max-h-[92vh] overflow-y-auto overflow-x-hidden shadow-2xl">
         {/* Modal Header */}
-        <div className="sticky top-0 bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between z-10">
+        <div className="sticky top-0 bg-white border-b border-slate-200 px-4 sm:px-6 py-4 flex items-center justify-between gap-2 z-10">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg font-bold text-slate-900">
@@ -455,7 +558,7 @@ export function UploadDispatchModal({
           </button>
         </div>
 
-        <div className="p-6 space-y-5">
+        <div className="p-4 sm:p-6 space-y-5">
           {/* Document Completeness Checklist */}
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
             <div className="flex items-center justify-between text-xs">
@@ -958,44 +1061,133 @@ export function UploadDispatchModal({
                 />
               </div>
 
-              {/* Email & Signature Preview Toggle */}
-              <div className="rounded-xl border border-slate-200 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={loadEmailPreview}
-                  className="w-full px-4 py-2.5 bg-slate-50 hover:bg-slate-100 flex items-center justify-between text-xs font-bold text-slate-700 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
+              {/* Reply Email Settings + Recipients */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-700">
                     <Mail className="w-4 h-4 text-blue-600" />
-                    Preview Reply-All Recipients &amp; Company Signature
-                  </span>
-                  <span>{showPreview ? "Hide" : "Show"}</span>
-                </button>
+                    Hayleys Email Reply Details
+                  </div>
+                  <select
+                    value={deliveryProvider}
+                    onChange={(e) => {
+                      setDeliveryProvider(e.target.value as "auto" | "gmail" | "titan");
+                      setPreviewData(null);
+                    }}
+                    className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800"
+                  >
+                    <option value="auto">Auto Sender (Recommended)</option>
+                    <option value="gmail">
+                      Gmail{providerStatus?.gmailConnectedEmail ? ` (${providerStatus.gmailConnectedEmail})` : " (Not Connected)"}
+                    </option>
+                    <option value="titan">
+                      Titan Mail{providerStatus?.titanEmail ? ` (${providerStatus.titanEmail})` : ""}
+                    </option>
+                  </select>
+                </div>
 
-                {showPreview && previewData && (
-                  <div className="p-4 bg-white border-t border-slate-200 text-xs space-y-2">
-                    <div>
-                      <strong>Subject:</strong> {previewData.subject}
-                    </div>
-                    <div>
-                      <strong>To:</strong> {previewData.recipients.to.join(", ") || "N/A"}
-                    </div>
-                    {previewData.recipients.cc.length > 0 && (
-                      <div>
-                        <strong>Cc:</strong> {previewData.recipients.cc.join(", ")}
-                      </div>
-                    )}
-                    <div>
-                      <strong>Attachment:</strong>{" "}
-                      <code className="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">
-                        {previewData.zipFilename}
-                      </code>
-                    </div>
-                    <div className="mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                      <div dangerouslySetInnerHTML={{ __html: previewData.html }} />
-                    </div>
+                {providerStatus && !hasAnySender && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Connect Gmail (or configure Titan Mail) in Settings to send emails directly.
+                    </span>
+                    <Link
+                      href="/settings"
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold text-[11px]"
+                    >
+                      Open Settings
+                    </Link>
                   </div>
                 )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      To (Hayleys Coordinator Email)
+                    </label>
+                    <input
+                      type="text"
+                      value={replyToInput}
+                      onChange={(e) => {
+                        setReplyToInput(e.target.value);
+                        setPreviewData(null);
+                      }}
+                      placeholder="bhagya.srimali@advantis.world"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Cc (Reply-All Team Emails)
+                    </label>
+                    <input
+                      type="text"
+                      value={replyCcInput}
+                      onChange={(e) => {
+                        setReplyCcInput(e.target.value);
+                        setPreviewData(null);
+                      }}
+                      placeholder="Optional comma-separated CC emails"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Email Subject {currentPo.rfc_message_id ? "(Threaded Reply)" : ""}
+                    </label>
+                    <input
+                      type="text"
+                      value={replySubjectInput}
+                      onChange={(e) => {
+                        setReplySubjectInput(e.target.value);
+                        setPreviewData(null);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-medium"
+                    />
+                  </div>
+                </div>
+
+                {/* Email & Signature Preview Toggle */}
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                  <button
+                    type="button"
+                    onClick={loadEmailPreview}
+                    className="w-full px-3.5 py-2.5 bg-white hover:bg-slate-50 flex items-center justify-between text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Eye className="w-3.5 h-3.5 text-blue-600" />
+                      {previewLoading
+                        ? "Loading Email Preview..."
+                        : "Preview Reply Email & Company Signature"}
+                    </span>
+                    <span>{showPreview ? "Hide" : "Show"}</span>
+                  </button>
+
+                  {showPreview && previewData && (
+                    <div className="p-3.5 bg-white border-t border-slate-200 text-xs space-y-2">
+                      <div>
+                        <strong>Subject:</strong> {previewData.subject}
+                      </div>
+                      <div>
+                        <strong>To:</strong> {previewData.recipients.to.join(", ") || "N/A"}
+                      </div>
+                      {previewData.recipients.cc.length > 0 && (
+                        <div>
+                          <strong>Cc:</strong> {previewData.recipients.cc.join(", ")}
+                        </div>
+                      )}
+                      <div>
+                        <strong>Attachment:</strong>{" "}
+                        <code className="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">
+                          {previewData.zipFilename}
+                        </code>
+                      </div>
+                      <div className="mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200 overflow-x-auto">
+                        <div dangerouslySetInnerHTML={{ __html: previewData.html }} />
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {error && (
@@ -1010,7 +1202,7 @@ export function UploadDispatchModal({
                   type="button"
                   disabled={zippingOnly || submitting || totalCount === 0}
                   onClick={() => handleCreateZipOnly(false)}
-                  className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow cursor-pointer"
+                  className="flex-1 min-h-[46px] py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow cursor-pointer"
                 >
                   <Archive className="w-4 h-4" />
                   {zippingOnly
@@ -1024,22 +1216,23 @@ export function UploadDispatchModal({
                   onClick={handleSubmit}
                   title={
                     !canReplyAll
-                      ? "Add a Reply-To email in Edit Details or use Make ZIP"
+                      ? "Enter a To email address above or use Make ZIP"
                       : undefined
                   }
-                  className="flex-1 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                  className="flex-1 min-h-[46px] py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   {submitting
                     ? "Sending Email..."
-                    : `Send Email with ZIP (${totalCount})`}
+                    : currentPo.status === "SUBMITTED"
+                      ? `Re-send Email with ZIP (${totalCount})`
+                      : `Send Email with ZIP (${totalCount})`}
                 </button>
               </div>
               {!canReplyAll && (
                 <p className="text-[11px] text-slate-500 text-center">
-                  No email thread attached to this manual PO — use{" "}
-                  <strong>Make ZIP &amp; Download</strong> or add a Reply-To email under{" "}
-                  <strong>Edit / Billing</strong>.
+                  Enter a Hayleys recipient email in <strong>To</strong> above to send, or click{" "}
+                  <strong>Make ZIP</strong> to download manually.
                 </p>
               )}
             </>

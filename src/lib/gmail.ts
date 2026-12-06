@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { google } from "googleapis";
 import { getLatestGmailToken, upsertGmailToken, upsertPORequestFromEmail } from "./db";
 import {
@@ -253,18 +256,111 @@ function wrapBase64(b64: string): string {
   return b64.match(/.{1,76}/g)?.join("\r\n") || b64;
 }
 
-export function buildReplyRecipients(po: PORequestRecord, selfEmail?: string | null) {
+function encodeMimeHeader(value: string): string {
+  const clean = value.replace(/[\r\n]+/g, " ").trim();
+  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+}
+
+export function formatRfcMessageId(id?: string | null): string | null {
+  const trimmed = (id || "").trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("<") && trimmed.endsWith(">")) return trimmed;
+  const inner = trimmed.replace(/^<|>$/g, "").trim();
+  return inner ? `<${inner}>` : null;
+}
+
+function mapGmailSendError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    /invalid_grant|unauthorized|invalid credentials|insufficient authentication scopes|401|403/i.test(
+      msg
+    )
+  ) {
+    return new Error(
+      "Gmail authorization expired or missing send permission. Open Settings and click Reconnect Gmail Account."
+    );
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
+export function buildReplyRecipients(
+  po: PORequestRecord,
+  selfEmail?: string | null,
+  overrides?: { to?: string[]; cc?: string[] }
+) {
   const selfLower = (selfEmail || "").trim().toLowerCase();
-  const to = parseEmailAddresses(po.from_email).filter((e) => e !== selfLower);
+
+  if (overrides?.to && overrides.to.length > 0) {
+    const cleanTo = Array.from(
+      new Set(overrides.to.flatMap((e) => parseEmailAddresses(e)))
+    );
+    const cleanCc = Array.from(
+      new Set((overrides.cc || []).flatMap((e) => parseEmailAddresses(e)))
+    ).filter((e) => !cleanTo.includes(e));
+    return { to: cleanTo, cc: cleanCc };
+  }
+
+  const fromList = parseEmailAddresses(po.from_email);
+  const to = fromList.filter((e) => e !== selfLower);
+  const resolvedTo = to.length ? to : fromList;
   const ccPool = [...(po.to_emails || []), ...(po.cc_emails || [])]
-    .map((e) => e.trim().toLowerCase())
-    .filter((e) => e && e !== selfLower && !to.includes(e));
+    .flatMap((e) => parseEmailAddresses(e))
+    .filter((e) => e && e !== selfLower && !resolvedTo.includes(e));
 
   const cc = Array.from(new Set(ccPool));
   return {
-    to: to.length ? to : parseEmailAddresses(po.from_email),
+    to: resolvedTo,
     cc,
   };
+}
+
+export interface InlineLogoAttachment {
+  filename: string;
+  mimeType: string;
+  content: Buffer;
+  cid: string;
+}
+
+export async function loadInlineSignatureLogo(): Promise<InlineLogoAttachment | undefined> {
+  try {
+    const logoPath = path.join(/*turbopackIgnore: true*/ process.cwd(), "public", "images", "chithila-logo.png");
+    const content = await fs.readFile(logoPath);
+    if (!content.length) return undefined;
+    return {
+      filename: "chithila-logo.png",
+      mimeType: "image/png",
+      content,
+      cid: "chithila-logo",
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function verifyGmailAccess(): Promise<{
+  connected: boolean;
+  email: string | null;
+  error?: string;
+}> {
+  const auth = await getAuthenticatedGmailClient();
+  if (!auth) {
+    return { connected: false, email: null };
+  }
+  try {
+    await auth.client.getAccessToken();
+    const profile = await auth.gmail.users.getProfile({ userId: "me" });
+    return {
+      connected: true,
+      email: profile.data.emailAddress || auth.accountEmail,
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      email: auth.accountEmail,
+      error: mapGmailSendError(err).message,
+    };
+  }
 }
 
 export async function sendGmailReplyAll(params: {
@@ -272,48 +368,55 @@ export async function sendGmailReplyAll(params: {
   subject: string;
   text: string;
   html: string;
-  zipFilename: string;
-  zipBuffer: Buffer;
+  zipFilename?: string;
+  zipBuffer?: Buffer;
+  toOverride?: string[];
+  ccOverride?: string[];
+  inlineLogo?: InlineLogoAttachment;
 }): Promise<{ messageId: string; to: string[]; cc: string[] }> {
   const auth = await getAuthenticatedGmailClient();
   if (!auth) {
     throw new Error("Gmail account is not connected. Please authorize Gmail in Settings.");
   }
 
-  const { to, cc } = buildReplyRecipients(params.po, auth.accountEmail);
-  if (!to.length) {
-    throw new Error("Original sender email address is missing for Reply-All.");
+  try {
+    await auth.client.getAccessToken();
+  } catch (err) {
+    throw mapGmailSendError(err);
   }
 
-  const mixedBoundary = `----=_ChithilaMixed_${Date.now().toString(36)}`;
-  const altBoundary = `----=_ChithilaAlt_${Date.now().toString(36)}`;
+  const { to, cc } = buildReplyRecipients(params.po, auth.accountEmail, {
+    to: params.toOverride,
+    cc: params.ccOverride,
+  });
+  if (!to.length) {
+    throw new Error("Recipient (To) email address is missing. Add a To address and try again.");
+  }
+
+  const ts = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const mixedBoundary = `----=_ChithilaMixed_${ts}`;
+  const relBoundary = `----=_ChithilaRel_${ts}`;
+  const altBoundary = `----=_ChithilaAlt_${ts}`;
+  const rfcReplyId = formatRfcMessageId(params.po.rfc_message_id);
 
   const headers: string[] = [
-    `From: ${auth.accountEmail}`,
+    `From: "Chithila Transport Services" <${auth.accountEmail}>`,
     `To: ${to.join(", ")}`,
     ...(cc.length ? [`Cc: ${cc.join(", ")}`] : []),
-    `Subject: ${params.subject}`,
+    `Subject: ${encodeMimeHeader(params.subject)}`,
     "MIME-Version: 1.0",
-    ...(params.po.rfc_message_id
-      ? [
-          `In-Reply-To: ${params.po.rfc_message_id}`,
-          `References: ${params.po.rfc_message_id}`,
-        ]
+    ...(rfcReplyId
+      ? [`In-Reply-To: ${rfcReplyId}`, `References: ${rfcReplyId}`]
       : []),
     `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
   ];
 
-  const mimeBody = [
-    ...headers,
-    "",
-    `--${mixedBoundary}`,
-    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
-    "",
+  const altParts = [
     `--${altBoundary}`,
     'Content-Type: text/plain; charset="UTF-8"',
-    "Content-Transfer-Encoding: 7bit",
+    "Content-Transfer-Encoding: base64",
     "",
-    params.text,
+    wrapBase64(Buffer.from(params.text, "utf8").toString("base64")),
     "",
     `--${altBoundary}`,
     'Content-Type: text/html; charset="UTF-8"',
@@ -322,30 +425,101 @@ export async function sendGmailReplyAll(params: {
     wrapBase64(Buffer.from(params.html, "utf8").toString("base64")),
     "",
     `--${altBoundary}--`,
+  ];
+
+  const relatedParts = params.inlineLogo
+    ? [
+        `--${mixedBoundary}`,
+        `Content-Type: multipart/related; boundary="${relBoundary}"`,
+        "",
+        `--${relBoundary}`,
+        `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+        "",
+        ...altParts,
+        "",
+        `--${relBoundary}`,
+        `Content-Type: ${params.inlineLogo.mimeType}; name="${params.inlineLogo.filename}"`,
+        `Content-Disposition: inline; filename="${params.inlineLogo.filename}"`,
+        "Content-Transfer-Encoding: base64",
+        `Content-ID: <${params.inlineLogo.cid}>`,
+        `X-Attachment-Id: ${params.inlineLogo.cid}`,
+        "",
+        wrapBase64(params.inlineLogo.content.toString("base64")),
+        "",
+        `--${relBoundary}--`,
+      ]
+    : [
+        `--${mixedBoundary}`,
+        `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+        "",
+        ...altParts,
+      ];
+
+  const attachmentParts =
+    params.zipFilename && params.zipBuffer
+      ? [
+          "",
+          `--${mixedBoundary}`,
+          `Content-Type: application/zip; name="${params.zipFilename.replace(/["\r\n]/g, "_")}"`,
+          `Content-Disposition: attachment; filename="${params.zipFilename.replace(/["\r\n]/g, "_")}"`,
+          "Content-Transfer-Encoding: base64",
+          "",
+          wrapBase64(params.zipBuffer.toString("base64")),
+        ]
+      : [];
+
+  const mimeBody = [
+    ...headers,
     "",
-    `--${mixedBoundary}`,
-    `Content-Type: application/zip; name="${params.zipFilename}"`,
-    `Content-Disposition: attachment; filename="${params.zipFilename}"`,
-    "Content-Transfer-Encoding: base64",
-    "",
-    wrapBase64(params.zipBuffer.toString("base64")),
+    ...relatedParts,
+    ...attachmentParts,
     "",
     `--${mixedBoundary}--`,
   ].join("\r\n");
 
-  const raw = Buffer.from(mimeBody, "utf8").toString("base64url");
+  const mimeBuffer = Buffer.from(mimeBody, "utf8");
+  const useMediaUpload = mimeBuffer.length >= 2_500_000;
 
-  const sent = await auth.gmail.users.messages.send({
-    userId: "me",
-    requestBody: {
-      raw,
-      threadId: params.po.gmail_thread_id || undefined,
-    },
-  });
+  async function dispatch(threadId?: string) {
+    if (useMediaUpload) {
+      return auth!.gmail.users.messages.send({
+        userId: "me",
+        requestBody: threadId ? { threadId } : {},
+        media: {
+          mimeType: "message/rfc822",
+          body: Readable.from(mimeBuffer),
+        },
+      });
+    }
+    return auth!.gmail.users.messages.send({
+      userId: "me",
+      requestBody: {
+        raw: mimeBuffer.toString("base64url"),
+        ...(threadId ? { threadId } : {}),
+      },
+    });
+  }
 
-  return {
-    messageId: sent.data.id || `gmail-${Date.now()}`,
-    to,
-    cc,
-  };
+  try {
+    let sent;
+    try {
+      sent = await dispatch(params.po.gmail_thread_id || undefined);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (params.po.gmail_thread_id && /Requested entity was not found|404|threadId/i.test(msg)) {
+        // Thread belonged to a prior mailbox or was deleted; keep In-Reply-To headers and send cleanly
+        sent = await dispatch(undefined);
+      } else {
+        throw err;
+      }
+    }
+
+    return {
+      messageId: sent.data.id || `gmail-${Date.now()}`,
+      to,
+      cc,
+    };
+  } catch (err) {
+    throw mapGmailSendError(err);
+  }
 }

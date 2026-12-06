@@ -256,7 +256,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 pb-24">
+    <div className="min-h-screen bg-slate-100 pb-24 overflow-x-hidden">
       {/* Mobile-First Sticky Header */}
       <header className="sticky top-0 z-30 bg-slate-900 text-white shadow-md">
         <div className="max-w-xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">

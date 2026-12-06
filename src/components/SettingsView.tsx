@@ -7,12 +7,13 @@ import {
   Globe,
   Mail,
   Save,
+  Send,
   Server,
   Sparkles,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { CompanySettings } from "@/lib/types";
+import type { CompanySettings, SubmissionLogRecord } from "@/lib/types";
 
 const OPENROUTER_MODELS = [
   { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (Configured Default - Fast & Accurate)" },
@@ -29,6 +30,13 @@ export function SettingsView({
 }) {
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [integrations, setIntegrations] = useState<Record<string, unknown>>({});
+  const [submissionLogs, setSubmissionLogs] = useState<SubmissionLogRecord[]>([]);
+  const [testEmailTo, setTestEmailTo] = useState("");
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -38,8 +46,50 @@ export function SettingsView({
       .then((data) => {
         setSettings(data.settings);
         setIntegrations(data.integrations || {});
-      });
+        setSubmissionLogs(data.submissionLogs || []);
+        const defaultTo =
+          (data.integrations?.gmailConnectedEmail as string | null) ||
+          (data.integrations?.titanEmail as string | null) ||
+          data.settings?.company_email ||
+          "";
+        if (defaultTo) setTestEmailTo(defaultTo);
+      })
+      .catch(() => setMessage("Failed to load portal settings."));
   }, []);
+
+  async function handleSendTestEmail(provider?: "gmail" | "titan") {
+    setTestingEmail(true);
+    setTestEmailResult(null);
+    try {
+      const res = await fetch("/api/settings/test-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider,
+          toEmail: testEmailTo.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTestEmailResult({
+          ok: false,
+          text: data.error || "Test email failed.",
+        });
+        return;
+      }
+      setTestEmailResult({
+        ok: true,
+        text: `Test email sent via ${String(data.provider).toUpperCase()} to ${(data.to || []).join(", ")} (ID: ${data.messageId}).`,
+      });
+    } catch {
+      setTestEmailResult({
+        ok: false,
+        text: "Network error while sending test email.",
+      });
+    } finally {
+      setTestingEmail(false);
+    }
+  }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -59,6 +109,8 @@ export function SettingsView({
       } else {
         setMessage(data.error || "Failed to save settings");
       }
+    } catch {
+      setMessage("Network error while saving settings.");
     } finally {
       setSaving(false);
     }
@@ -73,7 +125,7 @@ export function SettingsView({
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-16">
+    <div className="min-h-screen bg-slate-50 pb-16 overflow-x-hidden">
       <header className="bg-slate-900 text-white border-b border-slate-800">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -582,6 +634,109 @@ export function SettingsView({
             </div>
           </div>
         </form>
+
+        {/* Live Email Test & Recent Dispatch Logs */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Send className="w-4 h-4 text-blue-600" />
+              Test Live Email Sending
+            </h2>
+            <p className="text-xs text-slate-500">
+              Send a live test email (including your Chithila Transport signature &amp; logo) to
+              verify that Gmail OAuth or Titan SMTP works from this server.
+            </p>
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-600">
+                Send Test To Email Address
+              </label>
+              <input
+                type="email"
+                value={testEmailTo}
+                onChange={(e) => setTestEmailTo(e.target.value)}
+                placeholder="chithilatransport01@gmail.com"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={testingEmail || !integrations.gmailConnectedEmail}
+                onClick={() => handleSendTestEmail("gmail")}
+                className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                {testingEmail ? "Sending..." : "Test via Gmail"}
+              </button>
+              <button
+                type="button"
+                disabled={testingEmail || !integrations.titanConfigured}
+                onClick={() => handleSendTestEmail("titan")}
+                className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                {testingEmail ? "Sending..." : "Test via Titan"}
+              </button>
+            </div>
+            {testEmailResult && (
+              <div
+                className={`p-3 rounded-xl text-xs font-medium border ${
+                  testEmailResult.ok
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-rose-50 border-rose-200 text-rose-800"
+                }`}
+              >
+                {testEmailResult.text}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+            <h2 className="text-base font-bold text-slate-900">
+              Recent Hayleys Email Send Logs ({submissionLogs.length})
+            </h2>
+            {submissionLogs.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No Reply-All or manual ZIP dispatches recorded yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
+                {submissionLogs.map((log) => (
+                  <div key={log.id} className="py-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="font-bold text-slate-900">
+                        PO {log.po_number} •{" "}
+                        <span className="uppercase text-slate-500">{log.mail_provider}</span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          log.status === "FAILED"
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {log.status}
+                      </span>
+                    </div>
+                    <div className="text-slate-600 break-all">
+                      <strong>To:</strong> {(log.to_recipients || []).join(", ") || "—"}
+                      {(log.cc_recipients || []).length > 0 && (
+                        <> • <strong>Cc:</strong> {log.cc_recipients.join(", ")}</>
+                      )}
+                    </div>
+                    <div className="text-slate-500">
+                      {log.zip_filename} ({log.file_count} files) •{" "}
+                      {new Date(log.created_at).toLocaleString()}
+                    </div>
+                    {log.error_message && (
+                      <div className="text-rose-700 font-semibold">{log.error_message}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </main>
     </div>
   );

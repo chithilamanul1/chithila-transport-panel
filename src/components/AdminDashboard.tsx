@@ -137,9 +137,11 @@ export function AdminDashboard({
   const [notifPerm, setNotifPerm] = useState<string>("default");
   const [liveGmailStatus, setLiveGmailStatus] = useState<{
     connectedEmail: string | null;
+    titanEnabled?: boolean;
+    titanEmail?: string | null;
     lastCheckedAt: string | null;
     error?: string | null;
-  }>({ connectedEmail: null, lastCheckedAt: null, error: null });
+  }>({ connectedEmail: null, titanEnabled: false, titanEmail: null, lastCheckedAt: null, error: null });
   const [seeding, setSeeding] = useState(false);
   const [zippingPoId, setZippingPoId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -223,6 +225,8 @@ export function AdminDashboard({
           }
         }
       }
+    } catch {
+      setBanner("Could not refresh PO list (network error). Tap Check Emails Now or refresh.");
     } finally {
       setLoading(false);
     }
@@ -249,9 +253,12 @@ export function AdminDashboard({
       if (!res.ok) return;
       const data = await res.json();
       const g = data.gmail || {};
+      const t = data.titan || {};
 
       setLiveGmailStatus({
         connectedEmail: g.connectedEmail || null,
+        titanEnabled: Boolean(t.enabled),
+        titanEmail: t.email || null,
         lastCheckedAt: data.syncedAt || new Date().toISOString(),
         error: g.error || null,
       });
@@ -303,6 +310,8 @@ export function AdminDashboard({
 
       setLiveGmailStatus({
         connectedEmail: g.connectedEmail || null,
+        titanEnabled: Boolean(t.enabled),
+        titanEmail: t.email || null,
         lastCheckedAt: data.syncedAt || new Date().toISOString(),
         error: g.error || null,
       });
@@ -320,6 +329,8 @@ export function AdminDashboard({
         `Mail Sync complete — New POs: ${totalNew}, Reminder updates: ${totalRem} (Gmail: ${gmailLabel}, Titan: ${titanLabel}).`
       );
       await fetchPOs();
+    } catch {
+      setBanner("Network error while checking emails. Please try again.");
     } finally {
       setSyncing(false);
       syncInFlightRef.current = false;
@@ -344,6 +355,8 @@ export function AdminDashboard({
         `Created ${data.zipFilename} (${data.includedFiles?.length || 0} file(s)). Click Download ZIP on PO ${po.po_number}.`
       );
       await fetchPOs();
+    } catch {
+      setBanner(`Network error while creating ZIP for PO ${po.po_number}.`);
     } finally {
       setZippingPoId(null);
     }
@@ -355,10 +368,17 @@ export function AdminDashboard({
     ) {
       return;
     }
-    const res = await fetch(`/api/po/${po.id}`, { method: "DELETE" });
-    if (res.ok) {
-      setBanner(`Deleted PO ${po.po_number}.`);
-      await fetchPOs();
+    try {
+      const res = await fetch(`/api/po/${po.id}`, { method: "DELETE" });
+      if (res.ok) {
+        setBanner(`Deleted PO ${po.po_number}.`);
+        await fetchPOs();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setBanner(data.error || `Could not delete PO ${po.po_number}.`);
+      }
+    } catch {
+      setBanner(`Network error while deleting PO ${po.po_number}.`);
     }
   }
 
@@ -366,13 +386,20 @@ export function AdminDashboard({
     const current = po.payment_status || "UNBILLED";
     const next: PaymentStatus =
       current === "UNBILLED" ? "INVOICED" : current === "INVOICED" ? "PAID" : "UNBILLED";
-    const res = await fetch(`/api/po/${po.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ payment_status: next }),
-    });
-    if (res.ok) {
-      await fetchPOs();
+    try {
+      const res = await fetch(`/api/po/${po.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payment_status: next }),
+      });
+      if (res.ok) {
+        await fetchPOs();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setBanner(data.error || "Could not update payment status.");
+      }
+    } catch {
+      setBanner("Network error while updating payment status.");
     }
   }
 
@@ -459,7 +486,7 @@ export function AdminDashboard({
     Boolean(dateTo);
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-50 overflow-x-hidden">
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -697,12 +724,12 @@ export function AdminDashboard({
           </div>
         )}
 
-        {liveGmailStatus.lastCheckedAt && !liveGmailStatus.connectedEmail && (
+        {liveGmailStatus.lastCheckedAt && !liveGmailStatus.connectedEmail && !liveGmailStatus.titanEnabled && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
             <span>
-              Gmail 24/7 sync is waiting for OAuth authorization on this server. Connect{" "}
-              <strong>chithilatransport01@gmail.com</strong> in Settings to receive Hayleys PO
-              emails and instant WhatsApp / Discord / Web pings.
+              {liveGmailStatus.error
+                ? `Gmail sync issue (${liveGmailStatus.error}). Reconnect Gmail in Settings to keep receiving PO emails and sending replies.`
+                : <>Gmail 24/7 sync is waiting for OAuth authorization on this server. Connect <strong>chithilatransport01@gmail.com</strong> in Settings to receive Hayleys PO emails, reply directly, and send instant WhatsApp / Discord / Web pings.</>}
             </span>
             <Link
               href="/settings"
@@ -1060,6 +1087,11 @@ export function AdminDashboard({
                           <p className="text-xs text-slate-500 truncate">
                             {po.email_subject || "CHITHILA PO REPORT"}
                           </p>
+                          {po.from_email && (
+                            <p className="text-[11px] text-slate-500 truncate">
+                              Reply To: <span className="font-semibold text-slate-700">{po.from_email}</span>
+                            </p>
+                          )}
                         </div>
 
                         <div className="grid grid-cols-2 gap-2.5 text-xs bg-slate-50 rounded-xl p-3 border border-slate-100">
