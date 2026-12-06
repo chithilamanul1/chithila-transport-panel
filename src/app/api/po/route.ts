@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { ensureBookEntriesSeededOnce } from "@/lib/bookSeed";
 import {
   createManualPORequest,
   getPORequestById,
@@ -21,6 +22,9 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
+  if (user.role === "ADMIN") {
+    await ensureBookEntriesSeededOnce().catch(() => undefined);
+  }
   const status = (url.searchParams.get("status") || "ALL") as POStatus | "OPEN" | "ALL";
   const search = url.searchParams.get("search") || "";
   const vehicle = url.searchParams.get("vehicle") || "";

@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS: CompanySettings = {
   whatsapp_notify_numbers: "0775220563",
   invoice_cheque_payee: "V.H.L. Gunasekara",
   next_transport_ref_seq: 19,
+  book_001_018_imported: false,
   updated_at: new Date().toISOString(),
 };
 
@@ -1748,8 +1749,8 @@ export async function updateCompanySettings(
     const res = await pg.query(
       `INSERT INTO company_settings (id, company_name, signatory_name, signatory_title, phone_primary, phone_secondary,
         company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
-        ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, updated_at)
-       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, book_001_018_imported, updated_at)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        ON CONFLICT (id) DO UPDATE SET
          company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
          phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
@@ -1759,6 +1760,7 @@ export async function updateCompanySettings(
          whatsapp_notify_numbers=EXCLUDED.whatsapp_notify_numbers,
          invoice_cheque_payee=EXCLUDED.invoice_cheque_payee,
          next_transport_ref_seq=EXCLUDED.next_transport_ref_seq,
+         book_001_018_imported=EXCLUDED.book_001_018_imported,
          updated_at=EXCLUDED.updated_at
        RETURNING *`,
       [
@@ -1778,7 +1780,8 @@ export async function updateCompanySettings(
         merged.openrouter_model,
         merged.whatsapp_notify_numbers || "0775220563",
         merged.invoice_cheque_payee || "V.H.L. Gunasekara",
-        Number(merged.next_transport_ref_seq || 16),
+        Number(merged.next_transport_ref_seq || 19),
+        Boolean(merged.book_001_018_imported),
         merged.updated_at,
       ]
     );
@@ -2751,8 +2754,14 @@ export async function lookupByReferenceNumber(
     return entry;
   }
 
+  const isShortRefDigits = /^\d{1,4}$/.test(q);
+
   for (const h of hires) {
-    if (!q || doesTransportRefMatch(h.transport_ref_no, q) || doesTransportRefMatch(h.cusdec_no, q)) {
+    if (
+      !q ||
+      doesTransportRefMatch(h.transport_ref_no, q) ||
+      (!isShortRefDigits && doesTransportRefMatch(h.cusdec_no, q))
+    ) {
       const g = ensureGroup(h.transport_ref_no);
       g.hire = h;
       if (h.matched_po_id) {
@@ -2772,8 +2781,10 @@ export async function lookupByReferenceNumber(
       p.transport_ref_no?.trim() || p.invoice_data?.transport_ref_no?.trim() || "";
     const matchedByRef = refCandidate && (!q || doesTransportRefMatch(refCandidate, q));
     const matchedByOther =
-      q &&
+      Boolean(q) &&
+      !isShortRefDigits &&
       (doesTransportRefMatch(p.ref_no, q) ||
+        doesTransportRefMatch(p.cusdec_no, q) ||
         p.po_number.toLowerCase().includes(q.toLowerCase()) ||
         (p.invoice_number || "").toLowerCase().includes(q.toLowerCase()));
 

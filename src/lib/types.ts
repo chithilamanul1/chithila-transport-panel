@@ -249,6 +249,7 @@ export interface CompanySettings {
   whatsapp_notify_numbers?: string;
   invoice_cheque_payee?: string;
   next_transport_ref_seq?: number;
+  book_001_018_imported?: boolean;
   updated_at: string;
 }
 

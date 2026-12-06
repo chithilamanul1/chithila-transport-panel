@@ -13,6 +13,7 @@ export interface MailSyncCycleResult {
     scannedMessages: number;
     insertedCount: number;
     updatedReminders: number;
+    markedSubmittedCount: number;
     skippedCount: number;
     error?: string;
   };
@@ -62,6 +63,7 @@ async function executeMailSyncCycle(options?: {
       scannedMessages: 0,
       insertedCount: 0,
       updatedReminders: 0,
+      markedSubmittedCount: 0,
       skippedCount: 0,
       insertedPOs: [] as PORequestRecord[],
       reminderPOs: [] as PORequestRecord[],
@@ -142,6 +144,7 @@ async function executeMailSyncCycle(options?: {
       scannedMessages: gmailRes.scannedMessages,
       insertedCount: gmailRes.insertedCount,
       updatedReminders: gmailRes.updatedReminders,
+      markedSubmittedCount: gmailRes.markedSubmittedCount || 0,
       skippedCount: gmailRes.skippedCount,
       ...(gmailRes.error ? { error: gmailRes.error } : {}),
     },

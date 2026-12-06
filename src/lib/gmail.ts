@@ -2,7 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { google } from "googleapis";
-import { getLatestGmailToken, upsertGmailToken, upsertPORequestFromEmail } from "./db";
+import {
+  addSubmissionLog,
+  getLatestGmailToken,
+  listPORequests,
+  updatePOStatus,
+  upsertGmailToken,
+  upsertPORequestFromEmail,
+} from "./db";
 import {
   detectIsReminderEmail,
   parseAdvantisEmailHtml,
@@ -74,9 +81,47 @@ export async function getAuthenticatedGmailClient() {
 }
 
 interface GmailPart {
+  filename?: string | null;
   mimeType?: string | null;
   body?: { data?: string | null } | null;
   parts?: GmailPart[] | null;
+}
+
+export function collectAttachmentFilenames(payload?: GmailPart | null): string[] {
+  const names: string[] = [];
+  if (!payload) return names;
+  if (payload.filename && payload.filename.trim()) {
+    names.push(payload.filename.trim());
+  }
+  if (payload.parts?.length) {
+    for (const part of payload.parts) {
+      names.push(...collectAttachmentFilenames(part));
+    }
+  }
+  return Array.from(new Set(names));
+}
+
+export function extractPoNumbersFromText(text: string): string[] {
+  const found = new Set<string>();
+  const raw = String(text || "");
+  for (const m of raw.matchAll(/\b(65\d{7,10})\b/g)) {
+    found.add(m[1]);
+  }
+  for (const m of raw.matchAll(/\bPO[\s.:#-]*(\d{7,12})\b/gi)) {
+    found.add(m[1]);
+  }
+  return Array.from(found);
+}
+
+export function isOwnSentMessage(params: {
+  fromRaw?: string | null;
+  labelIds?: string[] | null;
+  accountEmail?: string | null;
+}): boolean {
+  if (params.labelIds?.includes("SENT")) return true;
+  const selfLower = (params.accountEmail || "").trim().toLowerCase();
+  if (!selfLower || !params.fromRaw) return false;
+  return parseEmailAddresses(params.fromRaw).includes(selfLower);
 }
 
 function findMimeBody(payload: GmailPart | null | undefined, targetMime: string): string {
@@ -110,12 +155,101 @@ export function extractHtmlFromPayload(payload?: GmailPart | null): string {
 }
 
 const scannedGmailMessageCache = new Set<string>();
+const scannedSentMessageCache = new Set<string>();
+
+export async function reconcileSentMessageWithPOs(params: {
+  messageId: string;
+  threadId?: string | null;
+  subject: string;
+  snippet?: string;
+  toRaw: string;
+  ccRaw?: string;
+  sentAtIso: string;
+  attachmentNames: string[];
+  domain: string;
+  openPOs?: PORequestRecord[];
+}): Promise<PORequestRecord[]> {
+  const {
+    messageId,
+    threadId,
+    subject,
+    snippet = "",
+    toRaw,
+    ccRaw = "",
+    sentAtIso,
+    attachmentNames,
+    domain,
+    openPOs,
+  } = params;
+
+  const recipientsText = `${toRaw} ${ccRaw}`.toLowerCase();
+  const hasZipOrPdf = attachmentNames.some((n) => /\.(zip|pdf|jpe?g|png)$/i.test(n));
+  const combinedText = `${subject} ${attachmentNames.join(" ")} ${snippet}`;
+  const poNumbersInText = extractPoNumbersFromText(combinedText);
+
+  const looksLikePoDispatch =
+    hasZipOrPdf ||
+    (recipientsText.includes(domain.toLowerCase()) &&
+      (poNumbersInText.length > 0 ||
+        /attached|zip|invoice|gate\s*pass|boi|cusdec|time\s*sheet/i.test(combinedText)));
+
+  if (!looksLikePoDispatch) return [];
+
+  const candidates = openPOs || (await listPORequests({ status: "OPEN" }));
+  const matched = candidates.filter((po) => {
+    if (po.status === "SUBMITTED") return false;
+    if (threadId && po.gmail_thread_id && po.gmail_thread_id === threadId) {
+      return hasZipOrPdf || poNumbersInText.length === 0 || poNumbersInText.includes(po.po_number);
+    }
+    return poNumbersInText.includes(po.po_number);
+  });
+
+  if (!matched.length) return [];
+
+  const zipName =
+    attachmentNames.find((n) => n.toLowerCase().endsWith(".zip")) ||
+    attachmentNames[0] ||
+    null;
+
+  const updatedPOs: PORequestRecord[] = [];
+  const toEmails = parseEmailAddresses(toRaw);
+  const ccEmails = parseEmailAddresses(ccRaw);
+
+  for (const po of matched) {
+    const updated = await updatePOStatus(po.id, {
+      status: "SUBMITTED",
+      zip_filename: po.zip_filename || zipName,
+      submitted_at: sentAtIso,
+      submitted_by: "Gmail Sent Mail",
+    });
+    if (updated) {
+      updatedPOs.push(updated);
+      await addSubmissionLog({
+        po_request_id: po.id,
+        po_number: po.po_number,
+        mail_provider: "gmail",
+        zip_filename: po.zip_filename || zipName || `Gmail Sent (${po.po_number})`,
+        file_count: attachmentNames.length,
+        file_names: attachmentNames,
+        to_recipients: toEmails,
+        cc_recipients: ccEmails,
+        sent_message_id: messageId,
+        status: "SUCCESS",
+        error_message: null,
+        created_by: "Gmail Sent Sync",
+      }).catch(() => undefined);
+    }
+  }
+
+  return updatedPOs;
+}
 
 export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
   connectedEmail: string | null;
   scannedMessages: number;
   insertedCount: number;
   updatedReminders: number;
+  markedSubmittedCount: number;
   skippedCount: number;
   insertedPOs: PORequestRecord[];
   reminderPOs: PORequestRecord[];
@@ -129,6 +263,7 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       scannedMessages: 0,
       insertedCount: 0,
       updatedReminders: 0,
+      markedSubmittedCount: 0,
       skippedCount: 0,
       insertedPOs: [],
       reminderPOs: [],
@@ -142,15 +277,23 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
   const query = `(from:${domain} OR subject:"${keyword}") newer_than:60d`;
 
   try {
-    const listRes = await auth.gmail.users.messages.list({
-      userId: "me",
-      q: query,
-      maxResults: force ? 100 : 25,
-    });
+    const [listRes, sentListRes] = await Promise.all([
+      auth.gmail.users.messages.list({
+        userId: "me",
+        q: query,
+        maxResults: force ? 100 : 25,
+      }),
+      auth.gmail.users.messages.list({
+        userId: "me",
+        q: `in:sent (to:${domain} OR subject:"${keyword}" OR subject:"PO" OR has:attachment) newer_than:45d`,
+        maxResults: force ? 50 : 20,
+      }),
+    ]);
 
     const messages = listRes.data.messages || [];
     let insertedCount = 0;
     let updatedReminders = 0;
+    let markedSubmittedCount = 0;
     let skippedCount = 0;
     let scannedMessages = 0;
     const insertedPOs: PORequestRecord[] = [];
@@ -182,13 +325,43 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       const rfcMessageId = getHeader("Message-ID") || getHeader("Message-Id");
       const dateHeader = getHeader("Date");
 
-      const html = extractHtmlFromPayload(msg.payload as GmailPart | undefined);
-      const rows = parseAdvantisEmailHtml(html);
-
       if (scannedGmailMessageCache.size > 500) {
         scannedGmailMessageCache.clear();
       }
       scannedGmailMessageCache.add(item.id);
+
+      const receivedAt = dateHeader
+        ? new Date(dateHeader).toISOString()
+        : msg.internalDate
+          ? new Date(Number(msg.internalDate)).toISOString()
+          : new Date().toISOString();
+
+      // Never treat our own sent email replies as inbound PO requests or reminders
+      if (
+        isOwnSentMessage({
+          fromRaw,
+          labelIds: msg.labelIds,
+          accountEmail: auth.accountEmail,
+        })
+      ) {
+        const attachmentNames = collectAttachmentFilenames(msg.payload as GmailPart | undefined);
+        const marked = await reconcileSentMessageWithPOs({
+          messageId: msg.id || item.id,
+          threadId: msg.threadId,
+          subject,
+          snippet: msg.snippet || "",
+          toRaw,
+          ccRaw,
+          sentAtIso: receivedAt,
+          attachmentNames,
+          domain,
+        });
+        markedSubmittedCount += marked.length;
+        continue;
+      }
+
+      const html = extractHtmlFromPayload(msg.payload as GmailPart | undefined);
+      const rows = parseAdvantisEmailHtml(html);
 
       if (!rows.length) continue;
 
@@ -196,11 +369,6 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       const toEmails = parseEmailAddresses(toRaw);
       const ccEmails = parseEmailAddresses(ccRaw);
       const isReminder = detectIsReminderEmail(subject, html);
-      const receivedAt = dateHeader
-        ? new Date(dateHeader).toISOString()
-        : msg.internalDate
-          ? new Date(Number(msg.internalDate)).toISOString()
-          : new Date().toISOString();
 
       for (const row of rows) {
         const res = await upsertPORequestFromEmail({
@@ -229,11 +397,61 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       }
     }
 
+    // Reconcile manually sent emails in Gmail Sent folder against open POs
+    const sentMessages = sentListRes.data.messages || [];
+    if (sentMessages.length > 0) {
+      const openPOs = await listPORequests({ status: "OPEN" });
+      if (openPOs.length > 0) {
+        for (const item of sentMessages) {
+          if (!item.id) continue;
+          if (!force && scannedSentMessageCache.has(item.id)) continue;
+
+          const msgRes = await auth.gmail.users.messages.get({
+            userId: "me",
+            id: item.id,
+            format: "full",
+          });
+          const msg = msgRes.data;
+          const headers = msg.payload?.headers || [];
+          const getHeader = (name: string) =>
+            headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value || "";
+
+          const dateHeader = getHeader("Date");
+          const sentAtIso = dateHeader
+            ? new Date(dateHeader).toISOString()
+            : msg.internalDate
+              ? new Date(Number(msg.internalDate)).toISOString()
+              : new Date().toISOString();
+
+          const attachmentNames = collectAttachmentFilenames(msg.payload as GmailPart | undefined);
+          const marked = await reconcileSentMessageWithPOs({
+            messageId: msg.id || item.id,
+            threadId: msg.threadId,
+            subject: getHeader("Subject"),
+            snippet: msg.snippet || "",
+            toRaw: getHeader("To"),
+            ccRaw: getHeader("Cc"),
+            sentAtIso,
+            attachmentNames,
+            domain,
+            openPOs,
+          });
+          markedSubmittedCount += marked.length;
+
+          if (scannedSentMessageCache.size > 500) {
+            scannedSentMessageCache.clear();
+          }
+          scannedSentMessageCache.add(item.id);
+        }
+      }
+    }
+
     return {
       connectedEmail: auth.accountEmail,
       scannedMessages,
       insertedCount,
       updatedReminders,
+      markedSubmittedCount,
       skippedCount,
       insertedPOs,
       reminderPOs,
@@ -244,6 +462,7 @@ export async function syncGmailInbox(options?: { force?: boolean }): Promise<{
       scannedMessages: 0,
       insertedCount: 0,
       updatedReminders: 0,
+      markedSubmittedCount: 0,
       skippedCount: 0,
       insertedPOs: [],
       reminderPOs: [],

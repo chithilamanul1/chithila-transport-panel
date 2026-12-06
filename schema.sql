@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS company_settings (
   whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563',
   invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara',
   next_transport_ref_seq INTEGER NOT NULL DEFAULT 19,
+  book_001_018_imported BOOLEAN NOT NULL DEFAULT FALSE,
 
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

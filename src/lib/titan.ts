@@ -89,12 +89,15 @@ export async function syncTitanInbox(): Promise<{
           continue;
         }
 
+        const fromEmails = parseEmailAddresses(fromText);
+        if (fromEmails.includes(titanEmail.toLowerCase())) {
+          continue;
+        }
         scannedMessages += 1;
         const html = typeof parsed.html === "string" ? parsed.html : parsed.textAsHtml || "";
         const rows = parseAdvantisEmailHtml(html);
         if (!rows.length) continue;
 
-        const fromEmails = parseEmailAddresses(fromText);
         const toEmails = parseEmailAddresses(
           Array.isArray(parsed.to) ? parsed.to.map((t) => t.text) : parsed.to?.text
         );

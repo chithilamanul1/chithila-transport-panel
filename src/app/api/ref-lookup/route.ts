@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { ensureBookEntriesSeededOnce } from "@/lib/bookSeed";
 import {
   getNextTransportRefSuggestion,
   lookupByReferenceNumber,
@@ -12,6 +13,7 @@ export async function GET(request: Request) {
   }
 
   try {
+    await ensureBookEntriesSeededOnce().catch(() => undefined);
     const url = new URL(request.url);
     const q = (url.searchParams.get("q") || "").trim();
 

@@ -41,6 +41,7 @@ export function SettingsView({
     text: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [syncingBook, setSyncingBook] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -91,6 +92,30 @@ export function SettingsView({
       });
     } finally {
       setTestingEmail(false);
+    }
+  }
+
+  async function handleSyncBookEntries() {
+    setSyncingBook(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/book-seed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage(data.error || "Failed syncing book entries.");
+        return;
+      }
+      setMessage(
+        `Synced book #001–#018 — Created POs: ${data.posCreated}, Updated POs: ${data.posUpdated}, Ref Trips synced: ${data.hiresUpserted}. Next Auto Ref: H.F.Z - 019.`
+      );
+    } catch {
+      setMessage("Network error while syncing physical book entries.");
+    } finally {
+      setSyncingBook(false);
     }
   }
 
@@ -665,6 +690,14 @@ export function SettingsView({
               <Download className="w-4 h-4" />
               Download Full Backup (JSON)
             </a>
+            <button
+              type="button"
+              disabled={syncingBook}
+              onClick={handleSyncBookEntries}
+              className="px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold cursor-pointer"
+            >
+              {syncingBook ? "Syncing Book..." : "Sync Book #001–#018"}
+            </button>
           </div>
         </div>
 

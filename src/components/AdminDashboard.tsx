@@ -339,6 +339,7 @@ export function AdminDashboard({
       const t = data.titan || {};
       const totalNew = (g.insertedCount || 0) + (t.insertedCount || 0);
       const totalRem = (g.updatedReminders || 0) + (t.updatedReminders || 0);
+      const totalSentMatched = g.markedSubmittedCount || 0;
 
       setLiveGmailStatus({
         connectedEmail: g.connectedEmail || null,
@@ -358,7 +359,9 @@ export function AdminDashboard({
           : "disabled";
 
       setBanner(
-        `Mail Sync complete — New POs: ${totalNew}, Reminder updates: ${totalRem} (Gmail: ${gmailLabel}, Titan: ${titanLabel}).`
+        `Mail Sync complete — New POs: ${totalNew}, Reminder updates: ${totalRem}${
+          totalSentMatched > 0 ? `, Marked Sent from Gmail: ${totalSentMatched}` : ""
+        } (Gmail: ${gmailLabel}, Titan: ${titanLabel}).`
       );
       await fetchPOs();
     } catch {
@@ -366,6 +369,25 @@ export function AdminDashboard({
     } finally {
       setSyncing(false);
       syncInFlightRef.current = false;
+    }
+  }
+
+  async function handleQuickMarkSent(po: PORequestRecord) {
+    try {
+      const res = await fetch(`/api/po/${po.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "SUBMITTED" }),
+      });
+      if (res.ok) {
+        setBanner(`Marked PO ${po.po_number} as Sent.`);
+        await fetchPOs();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setBanner(data.error || `Could not mark PO ${po.po_number} as Sent.`);
+      }
+    } catch {
+      setBanner(`Network error while marking PO ${po.po_number} as Sent.`);
     }
   }
 
@@ -1236,6 +1258,18 @@ export function AdminDashboard({
                           >
                             <Archive className="w-4 h-4" />
                             {isZippingThis ? "Zipping..." : po.zip_url ? "Re-ZIP" : "Make ZIP"}
+                          </button>
+                        )}
+
+                        {po.status !== "SUBMITTED" && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickMarkSent(po)}
+                            className="py-2.5 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                            title="Already emailed / sent? Move to Sent POs tab"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Mark Sent
                           </button>
                         )}
 
