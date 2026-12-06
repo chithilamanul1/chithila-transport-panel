@@ -139,10 +139,88 @@ export interface PORequestRecord {
   invoice_amount?: number | null;
   payment_status?: PaymentStatus;
   paid_at?: string | null;
+  transport_ref_no?: string | null;
+  invoice_data?: InvoicePayload | null;
 
   created_at: string;
   updated_at: string;
   documents?: PODocumentRecord[];
+}
+
+export interface InvoicePayload {
+  bill_to: string;
+  invoice_date: string;
+  invoice_no: string;
+  transport_ref_no: string;
+  po_numbers: string;
+  shipper: string;
+  transport_from: string;
+  transport_to: string;
+  vehicle_no: string;
+  container_no: string;
+  cusdec_no: string;
+  start_date: string;
+  start_time: string;
+  end_date: string;
+  end_time: string;
+  total_km: string;
+  transport_charge: number | null;
+  stuffing_charges: number | null;
+  express_way_charges: number | null;
+  boi_charges: number | null;
+  cargo_charges: number | null;
+  other_charge_label: string;
+  other_charge_amount: number | null;
+  deduction: number | null;
+  sub_total: number | null;
+  cheque_payee: string;
+  include_stamp: boolean;
+}
+
+export interface HireStagedDoc {
+  id: string;
+  doc_type: DocType;
+  custom_label: string | null;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  storage_path: string;
+  file_url: string;
+  created_at: string;
+}
+
+export interface TripHireRecord {
+  id: string;
+  transport_ref_no: string;
+  cusdec_no: string;
+  trip_date: string;
+  vehicle_no: string;
+  container_no: string;
+  shipper: string;
+  transport_from: string;
+  transport_to: string;
+  start_date: string;
+  start_time: string;
+  end_date: string;
+  end_time: string;
+  total_km: string;
+  transport_charge: number | null;
+  stuffing_charges: number | null;
+  express_way_charges: number | null;
+  boi_charges: number | null;
+  cargo_charges: number | null;
+  other_charge_label: string;
+  other_charge_amount: number | null;
+  deduction: number | null;
+  notes: string | null;
+  staged_docs: HireStagedDoc[];
+  matched_po_id: string | null;
+  matched_po_number: string | null;
+  auto_invoice_doc_id: string | null;
+  status: "WAITING_FOR_PO" | "MATCHED" | "INVOICE_GENERATED";
+  created_by: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CompanySettings {
@@ -162,6 +240,8 @@ export interface CompanySettings {
   ai_enabled: boolean;
   openrouter_model: string;
   whatsapp_notify_numbers?: string;
+  invoice_cheque_payee?: string;
+  next_transport_ref_seq?: number;
   updated_at: string;
 }
 

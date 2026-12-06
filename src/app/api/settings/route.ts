@@ -30,6 +30,8 @@ const settingsSchema = z.object({
   ai_enabled: z.boolean().optional(),
   openrouter_model: z.string().max(120).optional(),
   whatsapp_notify_numbers: z.string().max(240).optional(),
+  invoice_cheque_payee: z.string().max(160).optional(),
+  next_transport_ref_seq: z.number().int().min(1).max(999999).optional(),
 });
 
 export async function GET() {

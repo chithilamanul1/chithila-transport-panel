@@ -31,7 +31,45 @@ async function migratePgConstraints(pgPool: Pool): Promise<void> {
       ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_amount NUMERIC(12,2);
       ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'UNBILLED';
       ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS transport_ref_no TEXT;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_data JSONB;
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS next_transport_ref_seq INTEGER NOT NULL DEFAULT 16;
+
+      CREATE TABLE IF NOT EXISTS trip_hires (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        transport_ref_no TEXT NOT NULL,
+        cusdec_no TEXT NOT NULL DEFAULT '',
+        trip_date TEXT NOT NULL,
+        vehicle_no TEXT NOT NULL DEFAULT '',
+        container_no TEXT NOT NULL DEFAULT '',
+        shipper TEXT NOT NULL DEFAULT 'H.F.Z.',
+        transport_from TEXT NOT NULL DEFAULT '',
+        transport_to TEXT NOT NULL DEFAULT '',
+        start_date TEXT NOT NULL DEFAULT '',
+        start_time TEXT NOT NULL DEFAULT '',
+        end_date TEXT NOT NULL DEFAULT '',
+        end_time TEXT NOT NULL DEFAULT '',
+        total_km TEXT NOT NULL DEFAULT '',
+        transport_charge NUMERIC(12,2),
+        stuffing_charges NUMERIC(12,2),
+        express_way_charges NUMERIC(12,2),
+        boi_charges NUMERIC(12,2),
+        cargo_charges NUMERIC(12,2),
+        other_charge_label TEXT NOT NULL DEFAULT '',
+        other_charge_amount NUMERIC(12,2),
+        deduction NUMERIC(12,2),
+        notes TEXT,
+        staged_docs JSONB NOT NULL DEFAULT '[]'::jsonb,
+        matched_po_id UUID REFERENCES po_requests(id) ON DELETE SET NULL,
+        matched_po_number TEXT,
+        auto_invoice_doc_id TEXT,
+        status TEXT NOT NULL DEFAULT 'WAITING_FOR_PO',
+        created_by TEXT NOT NULL DEFAULT 'Admin',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
       ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_mail_provider_check;
       ALTER TABLE po_requests ADD CONSTRAINT po_requests_mail_provider_check

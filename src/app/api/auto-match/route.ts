@@ -7,6 +7,7 @@ import {
   listDriverDailyUploads,
 } from "@/lib/db";
 import { linkDailyUploadToPO, runAutoMatch } from "@/lib/matcher";
+import { matchHiresToPOs } from "@/lib/hireMatcher";
 import type { PORequestRecord } from "@/lib/types";
 
 export async function POST(request: Request) {
@@ -80,6 +81,9 @@ export async function POST(request: Request) {
     });
   }
 
-  const result = await runAutoMatch(body.month);
-  return NextResponse.json({ ok: true, mode: "auto", ...result });
+  const [result, hireMatch] = await Promise.all([
+    runAutoMatch(body.month),
+    matchHiresToPOs(),
+  ]);
+  return NextResponse.json({ ok: true, mode: "auto", ...result, hireMatch });
 }

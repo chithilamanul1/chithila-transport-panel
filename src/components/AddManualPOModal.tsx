@@ -203,11 +203,10 @@ export function AddManualPOModal({
           <div>
             <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <PlusCircle className="w-5 h-5 text-blue-600" />
-              Add Manual PO &amp; Build Files
+              Add PO Manually
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enter a PO number manually (or drop an Invoice to auto-detect PO) and stage/ZIP its
-              documents.
+              Type a PO number (or drop an Invoice to read it) and add files or make a ZIP.
             </p>
           </div>
           <button
@@ -419,7 +418,7 @@ export function AddManualPOModal({
                       checked={convertToPdf}
                       onChange={(e) => setConvertToPdf(e.target.checked)}
                     />
-                    Convert Photos to PDF
+                    Turn Photos into PDF
                   </label>
                   <label className="flex items-center gap-1.5 font-semibold">
                     <input
@@ -427,7 +426,7 @@ export function AddManualPOModal({
                       checked={enhanceScan}
                       onChange={(e) => setEnhanceScan(e.target.checked)}
                     />
-                    Crisp Scan B&amp;W Filter
+                    Clear Black &amp; White Scan
                   </label>
                   <label className="flex items-center gap-1.5 font-semibold">
                     <input
@@ -435,7 +434,7 @@ export function AddManualPOModal({
                       checked={cleanFileNames}
                       onChange={(e) => setCleanFileNames(e.target.checked)}
                     />
-                    Clean ZIP Names
+                    Simple File Names in ZIP
                   </label>
                   <label className="flex items-center gap-1.5 font-semibold">
                     <input
@@ -443,7 +442,7 @@ export function AddManualPOModal({
                       checked={mergeIntoSinglePdf}
                       onChange={(e) => setMergeIntoSinglePdf(e.target.checked)}
                     />
-                    Merge into 1 PDF
+                    Combine All into 1 PDF
                   </label>
                 </div>
 
@@ -601,7 +600,7 @@ export function AddManualPOModal({
                     ? "Saving PO..."
                     : queuedFiles.length > 0
                       ? `Save PO & ${queuedFiles.length} File(s)`
-                      : "Create PO & Add Files"}
+                      : "Save PO & Add Files"}
                 </button>
                 {queuedFiles.length > 0 && (
                   <button

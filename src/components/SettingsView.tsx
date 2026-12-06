@@ -433,6 +433,44 @@ export function SettingsView({
               </p>
             </div>
 
+            {/* Invoice Generator Settings */}
+            <div className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Invoice Cheque Payee Name
+                </label>
+                <input
+                  type="text"
+                  value={settings.invoice_cheque_payee || "V.H.L. Gunasekara"}
+                  onChange={(e) =>
+                    setSettings({ ...settings, invoice_cheque_payee: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Next Transport Ref. NO Sequence
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={settings.next_transport_ref_seq ?? 16}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      next_transport_ref_seq: Number(e.target.value) || 1,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Next auto ref: H.F.Z -{" "}
+                  {String(settings.next_transport_ref_seq ?? 16).padStart(3, "0")}
+                </p>
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={saving}

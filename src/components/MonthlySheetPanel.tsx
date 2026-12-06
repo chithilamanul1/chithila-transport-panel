@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   Eye,
+  FileSpreadsheet,
   Link2,
   PlusCircle,
   RefreshCw,
@@ -226,11 +227,11 @@ export function MonthlySheetPanel({
         <div>
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <Calendar className="w-5 h-5 text-blue-600" />
-            Daily Driver Scans &amp; End-of-Month PO Organizer
+            Driver Uploads &amp; Monthly List
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Drivers scan documents day-to-day by Date &amp; Lorry. Pick an existing PO or type a
-            new PO number directly to create &amp; attach scans immediately.
+            Drivers upload photos by Date &amp; Lorry. Pick a PO or type a PO number to link files
+            right away.
           </p>
         </div>
 
@@ -255,7 +256,7 @@ export function MonthlySheetPanel({
             className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <Wand2 className={`w-4 h-4 ${matching ? "animate-spin" : ""}`} />
-            {matching ? "Matching..." : "Auto-Match Scans to POs"}
+            {matching ? "Matching..." : "Match Files to POs"}
           </button>
 
           <button
@@ -266,9 +267,17 @@ export function MonthlySheetPanel({
           >
             <Send className="w-4 h-4" />
             {batchSending
-              ? "Dispatching..."
-              : `Confirm & Send Ready POs (${readyPos.length})`}
+              ? "Sending..."
+              : `Send All Ready POs (${readyPos.length})`}
           </button>
+
+          <a
+            href={`/api/po/export?month=${encodeURIComponent(monthFilter)}`}
+            className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            Download Excel (CSV)
+          </a>
 
           <button
             type="button"
@@ -506,7 +515,7 @@ export function MonthlySheetPanel({
                                   setManualLinks((prev) => ({ ...prev, [item.id]: "" }));
                                 }
                               }}
-                              placeholder="Or type new PO #"
+                              placeholder="Type PO Number"
                               className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
                             />
                             <button
@@ -519,7 +528,7 @@ export function MonthlySheetPanel({
                               {linkingId === item.id
                                 ? "Linking..."
                                 : (manualPoInputs[item.id] || "").trim()
-                                  ? "Create & Link"
+                                  ? "Add & Link"
                                   : "Link"}
                             </button>
                           </div>

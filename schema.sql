@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS po_requests (
   invoice_amount NUMERIC(12,2),
   payment_status TEXT NOT NULL DEFAULT 'UNBILLED' CHECK (payment_status IN ('UNBILLED', 'INVOICED', 'PAID')),
   paid_at TIMESTAMPTZ,
+  transport_ref_no TEXT,
+  invoice_data JSONB,
 
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -119,6 +121,8 @@ CREATE TABLE IF NOT EXISTS company_settings (
   ai_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   openrouter_model TEXT NOT NULL DEFAULT 'google/gemini-2.5-flash',
   whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563',
+  invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara',
+  next_transport_ref_seq INTEGER NOT NULL DEFAULT 16,
 
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -185,3 +189,41 @@ CREATE TABLE IF NOT EXISTS driver_daily_uploads (
 
 CREATE INDEX IF NOT EXISTS idx_driver_daily_trip_date ON driver_daily_uploads(trip_date);
 CREATE INDEX IF NOT EXISTS idx_driver_daily_vehicle ON driver_daily_uploads(vehicle_no);
+
+-- 9. Day-0 Trip Hires (Logged by Cusdec No + Transport Ref No before Hayleys PO arrives)
+CREATE TABLE IF NOT EXISTS trip_hires (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  transport_ref_no TEXT NOT NULL,
+  cusdec_no TEXT NOT NULL DEFAULT '',
+  trip_date TEXT NOT NULL,
+  vehicle_no TEXT NOT NULL DEFAULT '',
+  container_no TEXT NOT NULL DEFAULT '',
+  shipper TEXT NOT NULL DEFAULT 'H.F.Z.',
+  transport_from TEXT NOT NULL DEFAULT '',
+  transport_to TEXT NOT NULL DEFAULT '',
+  start_date TEXT NOT NULL DEFAULT '',
+  start_time TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  end_time TEXT NOT NULL DEFAULT '',
+  total_km TEXT NOT NULL DEFAULT '',
+  transport_charge NUMERIC(12,2),
+  stuffing_charges NUMERIC(12,2),
+  express_way_charges NUMERIC(12,2),
+  boi_charges NUMERIC(12,2),
+  cargo_charges NUMERIC(12,2),
+  other_charge_label TEXT NOT NULL DEFAULT '',
+  other_charge_amount NUMERIC(12,2),
+  deduction NUMERIC(12,2),
+  notes TEXT,
+  staged_docs JSONB NOT NULL DEFAULT '[]'::jsonb,
+  matched_po_id UUID REFERENCES po_requests(id) ON DELETE SET NULL,
+  matched_po_number TEXT,
+  auto_invoice_doc_id TEXT,
+  status TEXT NOT NULL DEFAULT 'WAITING_FOR_PO' CHECK (status IN ('WAITING_FOR_PO', 'MATCHED', 'INVOICE_GENERATED')),
+  created_by TEXT NOT NULL DEFAULT 'Admin',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_trip_hires_cusdec ON trip_hires(cusdec_no);
+CREATE INDEX IF NOT EXISTS idx_trip_hires_status ON trip_hires(status);

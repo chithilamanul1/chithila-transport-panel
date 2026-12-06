@@ -12,6 +12,8 @@ import {
   Download,
   Eye,
   FileCheck2,
+  FileSpreadsheet,
+  FileText,
   Filter,
   LogOut,
   Mail,
@@ -21,12 +23,14 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  Truck,
   Upload,
   Users,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { filterPORequests } from "@/lib/poFilters";
 import {
   getPoDocChecklist,
   type PORequestRecord,
@@ -35,8 +39,10 @@ import {
 } from "@/lib/types";
 import { AddManualPOModal } from "./AddManualPOModal";
 import { DriversPanel } from "./DriversPanel";
+import { HiresPanel } from "./HiresPanel";
 import { ImportPastZipsModal } from "./ImportPastZipsModal";
 import { InstallAppButton } from "./InstallAppButton";
+import { InvoiceGeneratorModal } from "./InvoiceGeneratorModal";
 import { MonthlySheetPanel } from "./MonthlySheetPanel";
 import { StatusBadge } from "./StatusBadge";
 import { UploadDispatchModal } from "./UploadDispatchModal";
@@ -109,9 +115,9 @@ export function AdminDashboard({
   demoMode: boolean;
 }) {
   const router = useRouter();
-  const [section, setSection] = useState<"DISPATCH" | "MONTHLY" | "DRIVERS" | "WHATSAPP">(
-    "DISPATCH"
-  );
+  const [section, setSection] = useState<
+    "DISPATCH" | "HIRES" | "MONTHLY" | "DRIVERS" | "WHATSAPP"
+  >("DISPATCH");
   const [poTab, setPoTab] = useState<"OPEN" | "DOCS_STAGED" | "SUBMITTED">("OPEN");
   const [search, setSearch] = useState("");
   const [vehicleFilter, setVehicleFilter] = useState("ALL");
@@ -140,6 +146,7 @@ export function AdminDashboard({
   const [newPoAlert, setNewPoAlert] = useState<PORequestRecord | null>(null);
   const [selectedPo, setSelectedPo] = useState<PORequestRecord | null>(null);
   const [previewZipPo, setPreviewZipPo] = useState<PORequestRecord | null>(null);
+  const [showManualInvoice, setShowManualInvoice] = useState(false);
   const [showAddManualPo, setShowAddManualPo] = useState(false);
   const [showImportZips, setShowImportZips] = useState(false);
 
@@ -401,43 +408,27 @@ export function AdminDashboard({
   }, [pos]);
 
   const filteredPos = useMemo(() => {
-    return pos.filter((p) => {
-      if (vehicleFilter !== "ALL" && p.vehicle_no.trim().toUpperCase() !== vehicleFilter) {
-        return false;
-      }
-      if (sourceFilter === "MANUAL" && p.mail_provider !== "manual") return false;
-      if (sourceFilter === "EMAIL" && p.mail_provider === "manual") return false;
-
-      const checklist = getPoDocChecklist(p);
-      if (docsFilter === "INCOMPLETE" && checklist.isComplete) return false;
-      if (
-        docsFilter === "MISSING_INVOICE" &&
-        (p.documents || []).some((d) => d.doc_type === "INVOICE")
-      ) {
-        return false;
-      }
-      if (
-        docsFilter === "MISSING_TIME_SHEET" &&
-        (p.documents || []).some((d) => d.doc_type === "TIME_SHEET")
-      ) {
-        return false;
-      }
-
-      const payStatus = p.payment_status || "UNBILLED";
-      if (paymentFilter !== "ALL" && payStatus !== paymentFilter) return false;
-
-      if (dateFrom) {
-        const poDate = (p.email_received_at || p.created_at).slice(0, 10);
-        if (poDate < dateFrom) return false;
-      }
-      if (dateTo) {
-        const poDate = (p.email_received_at || p.created_at).slice(0, 10);
-        if (poDate > dateTo) return false;
-      }
-
-      return true;
+    return filterPORequests(pos, {
+      vehicle: vehicleFilter,
+      source: sourceFilter,
+      docs: docsFilter,
+      payment: paymentFilter,
+      dateFrom,
+      dateTo,
     });
   }, [pos, vehicleFilter, sourceFilter, docsFilter, paymentFilter, dateFrom, dateTo]);
+
+  const exportCsvUrl = useMemo(() => {
+    const params = new URLSearchParams({ status: "ALL" });
+    if (search.trim()) params.set("search", search.trim());
+    if (vehicleFilter !== "ALL") params.set("vehicle", vehicleFilter);
+    if (sourceFilter !== "ALL") params.set("source", sourceFilter);
+    if (docsFilter !== "ALL") params.set("docs", docsFilter);
+    if (paymentFilter !== "ALL") params.set("payment", paymentFilter);
+    if (dateFrom) params.set("dateFrom", dateFrom);
+    if (dateTo) params.set("dateTo", dateTo);
+    return `/api/po/export?${params.toString()}`;
+  }, [search, vehicleFilter, sourceFilter, docsFilter, paymentFilter, dateFrom, dateTo]);
 
   const openList = filteredPos.filter((p) => p.status !== "SUBMITTED");
   const stagedList = filteredPos.filter((p) => p.status === "DOCS_STAGED");
@@ -520,10 +511,10 @@ export function AdminDashboard({
                   ? "bg-blue-950/60 border-blue-700 text-blue-200"
                   : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
               }`}
-              title="Enable browser/web app sound & desktop/mobile notifications for new POs"
+              title="Turn on sound & popup alerts on this screen when a new PO email arrives"
             >
               <Bell className="w-3.5 h-3.5" />
-              {notifPerm === "granted" ? "Web Ping ON" : "Enable Web Ping"}
+              {notifPerm === "granted" ? "Alerts ON" : "Turn On Alerts"}
             </button>
 
             <button
@@ -533,8 +524,8 @@ export function AdminDashboard({
                 liveGmailStatus.error
                   ? `Gmail error: ${liveGmailStatus.error}`
                   : liveGmailStatus.connectedEmail
-                    ? `Polling ${liveGmailStatus.connectedEmail} every 10s (plus 24/7 server polling)`
-                    : "Gmail not connected yet — authorize in Settings"
+                    ? `Checking ${liveGmailStatus.connectedEmail} every 10 seconds`
+                    : "Gmail not connected yet — connect in Settings"
               }
               className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
                 autoPollEnabled
@@ -553,7 +544,7 @@ export function AdminDashboard({
                     : "bg-slate-500"
                 }`}
               />
-              {autoPollEnabled ? "Live Mail 10s" : "Auto-Sync Paused"}
+              {autoPollEnabled ? "Auto Email: ON" : "Auto Email: OFF"}
             </button>
 
             <button
@@ -563,7 +554,7 @@ export function AdminDashboard({
               className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-              {syncing ? "Syncing..." : "Sync Gmail / Titan Now"}
+              {syncing ? "Checking..." : "Check Emails Now"}
             </button>
 
             <Link
@@ -571,7 +562,7 @@ export function AdminDashboard({
               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5"
             >
               <Camera className="w-3.5 h-3.5" />
-              Driver View
+              Driver Page
             </Link>
 
             <Link
@@ -579,7 +570,7 @@ export function AdminDashboard({
               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5"
             >
               <Settings className="w-3.5 h-3.5" />
-              Settings &amp; Signature
+              Settings
             </Link>
 
             <button
@@ -605,7 +596,19 @@ export function AdminDashboard({
             }`}
           >
             <Mail className="w-3.5 h-3.5" />
-            PO Dispatch ({openList.length})
+            PO List ({openList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection("HIRES")}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              section === "HIRES"
+                ? "border-blue-500 text-white"
+                : "border-transparent text-slate-400 hover:text-white"
+            }`}
+          >
+            <Truck className="w-3.5 h-3.5 text-indigo-400" />
+            Trips (No PO Yet)
           </button>
           <button
             type="button"
@@ -617,7 +620,7 @@ export function AdminDashboard({
             }`}
           >
             <Calendar className="w-3.5 h-3.5 text-sky-400" />
-            Monthly Sheet &amp; Auto-Match
+            Driver Uploads &amp; Monthly
           </button>
           <button
             type="button"
@@ -629,7 +632,7 @@ export function AdminDashboard({
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            Driver Accounts
+            Drivers
           </button>
           <button
             type="button"
@@ -641,7 +644,7 @@ export function AdminDashboard({
             }`}
           >
             <Bot className="w-3.5 h-3.5 text-emerald-400" />
-            WhatsApp + OpenRouter AI
+            WhatsApp &amp; QR
           </button>
         </div>
       </header>
@@ -710,7 +713,13 @@ export function AdminDashboard({
           </div>
         )}
 
-        {section === "MONTHLY" ? (
+        {section === "HIRES" ? (
+          <HiresPanel
+            pos={pos}
+            onOpenPoModal={(po) => setSelectedPo(po)}
+            onRefreshAll={fetchPOs}
+          />
+        ) : section === "MONTHLY" ? (
           <MonthlySheetPanel
             pos={pos}
             onOpenPoModal={(po) => setSelectedPo(po)}
@@ -725,33 +734,33 @@ export function AdminDashboard({
             {/* Summary & Billing Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-                <div className="text-xs font-semibold text-slate-500">Pending Open POs</div>
+                <div className="text-xs font-semibold text-slate-500">Waiting POs</div>
                 <div className="text-2xl font-extrabold text-slate-900 mt-1">
                   {openList.length}
                 </div>
               </div>
               <div className="bg-white rounded-2xl p-4 border border-blue-200 shadow-sm">
-                <div className="text-xs font-semibold text-blue-700">Driver Docs Ready</div>
+                <div className="text-xs font-semibold text-blue-700">Ready with Files</div>
                 <div className="text-2xl font-extrabold text-blue-700 mt-1">
                   {stagedList.length}
                 </div>
               </div>
               <div className="bg-white rounded-2xl p-4 border border-rose-200 shadow-sm">
-                <div className="text-xs font-semibold text-rose-700">Urgent Reminders</div>
+                <div className="text-xs font-semibold text-rose-700">Reminders</div>
                 <div className="text-2xl font-extrabold text-rose-700 mt-1">
                   {reminderCount}
                 </div>
               </div>
               <div className="bg-white rounded-2xl p-4 border border-emerald-200 shadow-sm">
-                <div className="text-xs font-semibold text-emerald-700">Submitted History</div>
+                <div className="text-xs font-semibold text-emerald-700">Sent POs</div>
                 <div className="text-2xl font-extrabold text-emerald-700 mt-1">
                   {submittedList.length}
                 </div>
               </div>
               <div className="bg-white rounded-2xl p-4 border border-indigo-200 shadow-sm col-span-2 sm:col-span-1">
-                <div className="text-xs font-semibold text-indigo-700">Billing (LKR)</div>
+                <div className="text-xs font-semibold text-indigo-700">Money (LKR)</div>
                 <div className="text-sm font-extrabold text-slate-900 mt-1">
-                  Pending: {billingStats.invoicedLkr.toLocaleString()}
+                  To Collect: {billingStats.invoicedLkr.toLocaleString()}
                 </div>
                 <div className="text-xs font-bold text-emerald-700">
                   Paid: {billingStats.paidLkr.toLocaleString()}
@@ -772,7 +781,7 @@ export function AdminDashboard({
                         : "bg-white border border-slate-300 text-slate-700 hover:bg-slate-100"
                     }`}
                   >
-                    Pending POs ({openList.length})
+                    Waiting POs ({openList.length})
                   </button>
                   <button
                     type="button"
@@ -784,7 +793,7 @@ export function AdminDashboard({
                     }`}
                   >
                     <FileCheck2 className="w-3.5 h-3.5" />
-                    Driver Uploaded ({stagedList.length})
+                    Ready with Files ({stagedList.length})
                   </button>
                   <button
                     type="button"
@@ -796,7 +805,7 @@ export function AdminDashboard({
                     }`}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Submitted History ({submittedList.length})
+                    Sent POs ({submittedList.length})
                   </button>
                   <button
                     type="button"
@@ -804,15 +813,30 @@ export function AdminDashboard({
                     className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     <PlusCircle className="w-3.5 h-3.5" />
-                    Add Manual PO
+                    Add PO
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualInvoice(true)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Make Invoice
+                  </button>
+                  <a
+                    href={exportCsvUrl}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-800 hover:bg-slate-100 flex items-center gap-1.5"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                    Download Excel (CSV)
+                  </a>
                   <button
                     type="button"
                     onClick={() => setShowImportZips(true)}
                     className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5 cursor-pointer"
                   >
                     <Archive className="w-3.5 h-3.5" />
-                    Import Past ZIPs
+                    Upload Old ZIPs
                   </button>
                   <button
                     type="button"
@@ -992,6 +1016,11 @@ export function AdminDashboard({
                                   Manual
                                 </span>
                               )}
+                              {po.transport_ref_no && (
+                                <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-bold">
+                                  {po.transport_ref_no}
+                                </span>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -1020,8 +1049,8 @@ export function AdminDashboard({
                               {payStatus === "PAID"
                                 ? "Paid"
                                 : payStatus === "INVOICED"
-                                  ? "Invoiced"
-                                  : "Unbilled"}
+                                  ? "Bill Sent"
+                                  : "Not Billed"}
                               {po.invoice_amount
                                 ? ` • LKR ${Number(po.invoice_amount).toLocaleString()}`
                                 : ""}
@@ -1125,10 +1154,10 @@ export function AdminDashboard({
                         >
                           <Upload className="w-4 h-4" />
                           {po.status === "SUBMITTED"
-                            ? "Files / Re-ZIP"
+                            ? "View Files / Re-ZIP"
                             : docs.length > 0
-                              ? `Files (${docs.length}) & Dispatch`
-                              : "Add Files / ZIP"}
+                              ? `Files (${docs.length}) & Send`
+                              : "Add Files / Make ZIP"}
                         </button>
                       </div>
                     </div>
@@ -1152,6 +1181,12 @@ export function AdminDashboard({
 
       {previewZipPo && (
         <ZipPreviewModal po={previewZipPo} onClose={() => setPreviewZipPo(null)} />
+      )}
+
+      {showManualInvoice && (
+        <InvoiceGeneratorModal
+          onClose={() => setShowManualInvoice(false)}
+        />
       )}
 
       {showAddManualPo && (

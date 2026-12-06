@@ -1,5 +1,6 @@
 import { getCompanySettings } from "./db";
 import { syncGmailInbox } from "./gmail";
+import { matchHiresToPOs } from "./hireMatcher";
 import { runAutoMatch } from "./matcher";
 import { notifyNewPORequest } from "./notify";
 import { syncTitanInbox } from "./titan";
@@ -92,14 +93,25 @@ async function executeMailSyncCycle(options?: {
   const insertedPOs = [...(gmailRes.insertedPOs || []), ...(titanRes.insertedPOs || [])];
   const reminderPOs = [...(gmailRes.reminderPOs || []), ...(titanRes.reminderPOs || [])];
 
-  const autoMatch =
+  const [autoMatch, hireMatch] =
     !background || insertedPOs.length > 0
-      ? await runAutoMatch().catch(() => ({
-          checked: 0,
-          matched: 0,
-          stillUnmatched: 0,
-        }))
-      : { checked: 0, matched: 0, stillUnmatched: 0 };
+      ? await Promise.all([
+          runAutoMatch().catch(() => ({
+            checked: 0,
+            matched: 0,
+            stillUnmatched: 0,
+          })),
+          matchHiresToPOs().catch(() => ({
+            checked: 0,
+            matched: 0,
+            matchedDetails: [],
+          })),
+        ])
+      : [
+          { checked: 0, matched: 0, stillUnmatched: 0 },
+          { checked: 0, matched: 0, matchedDetails: [] },
+        ];
+  void hireMatch;
 
   if (insertedPOs.length > 0 || reminderPOs.length > 0) {
     const settings = await getCompanySettings().catch(() => null);

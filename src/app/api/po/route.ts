@@ -6,6 +6,7 @@ import {
   getPORequestByNumber,
   listPORequests,
 } from "@/lib/db";
+import { matchHiresToPOs } from "@/lib/hireMatcher";
 import {
   buildAndSavePoZip,
   normalizeDocType,
@@ -214,6 +215,7 @@ export async function POST(request: Request) {
       }
     }
 
+    await matchHiresToPOs().catch(() => undefined);
     const finalPo = (await getPORequestById(created.id)) || created;
 
     return NextResponse.json(

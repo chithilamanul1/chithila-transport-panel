@@ -9,12 +9,14 @@ import type {
   DocType,
   DriverDailyUploadRecord,
   GmailTokenRecord,
+  HireStagedDoc,
   MailProvider,
   PODocumentRecord,
   PORequestRecord,
   POStatus,
   PortalUser,
   SubmissionLogRecord,
+  TripHireRecord,
   UserRole,
   WhatsAppMessageLog,
 } from "./types";
@@ -25,6 +27,7 @@ interface LocalStore {
   po_requests: PORequestRecord[];
   po_documents: PODocumentRecord[];
   driver_daily_uploads: DriverDailyUploadRecord[];
+  trip_hires: TripHireRecord[];
   company_settings: CompanySettings;
   whatsapp_messages: WhatsAppMessageLog[];
   submission_logs: SubmissionLogRecord[];
@@ -47,6 +50,8 @@ const DEFAULT_SETTINGS: CompanySettings = {
   ai_enabled: true,
   openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
   whatsapp_notify_numbers: "0775220563",
+  invoice_cheque_payee: "V.H.L. Gunasekara",
+  next_transport_ref_seq: 16,
   updated_at: new Date().toISOString(),
 };
 
@@ -83,6 +88,7 @@ async function readLocalStore(): Promise<LocalStore> {
       po_requests: parsed.po_requests || [],
       po_documents: parsed.po_documents || [],
       driver_daily_uploads: parsed.driver_daily_uploads || [],
+      trip_hires: parsed.trip_hires || [],
       company_settings: { ...DEFAULT_SETTINGS, ...(parsed.company_settings || {}) },
       whatsapp_messages: parsed.whatsapp_messages || [],
       submission_logs: parsed.submission_logs || [],
@@ -94,6 +100,7 @@ async function readLocalStore(): Promise<LocalStore> {
       po_requests: [],
       po_documents: [],
       driver_daily_uploads: [],
+      trip_hires: [],
       company_settings: { ...DEFAULT_SETTINGS },
       whatsapp_messages: [],
       submission_logs: [],
@@ -1449,6 +1456,8 @@ export async function updatePORequestDetails(
       | "invoice_amount"
       | "payment_status"
       | "paid_at"
+      | "transport_ref_no"
+      | "invoice_data"
     >
   >
 ): Promise<PORequestRecord | null> {
@@ -1492,6 +1501,10 @@ export async function updatePORequestDetails(
     ...(patch.payment_status !== undefined
       ? { payment_status: nextPaymentStatus, paid_at: nextPaidAt }
       : {}),
+    ...(patch.transport_ref_no !== undefined
+      ? { transport_ref_no: patch.transport_ref_no?.trim() || null }
+      : {}),
+    ...(patch.invoice_data !== undefined ? { invoice_data: patch.invoice_data } : {}),
     updated_at: now,
   };
 
@@ -1506,7 +1519,8 @@ export async function updatePORequestDetails(
     await pg.query(
       `UPDATE po_requests SET vendor=$1, vehicle_no=$2, ref_no=$3, cusdec_no=$4, cusdec_close_on=$5,
        container_no=$6, vehicle_size=$7, seal_no=$8, notes=$9, from_email=$10,
-       invoice_number=$11, invoice_amount=$12, payment_status=$13, paid_at=$14, updated_at=$15 WHERE id=$16`,
+       invoice_number=$11, invoice_amount=$12, payment_status=$13, paid_at=$14,
+       transport_ref_no=$15, invoice_data=$16::jsonb, updated_at=$17 WHERE id=$18`,
       [
         updateFields.vendor ?? existing.vendor,
         updateFields.vehicle_no ?? existing.vehicle_no,
@@ -1526,6 +1540,14 @@ export async function updatePORequestDetails(
           : existing.invoice_amount ?? null,
         updateFields.payment_status ?? existing.payment_status ?? "UNBILLED",
         updateFields.paid_at !== undefined ? updateFields.paid_at : existing.paid_at ?? null,
+        updateFields.transport_ref_no !== undefined
+          ? updateFields.transport_ref_no
+          : existing.transport_ref_no ?? null,
+        JSON.stringify(
+          updateFields.invoice_data !== undefined
+            ? updateFields.invoice_data
+            : existing.invoice_data ?? null
+        ),
         now,
         poId,
       ]
@@ -1664,15 +1686,18 @@ export async function updateCompanySettings(
     const res = await pg.query(
       `INSERT INTO company_settings (id, company_name, signatory_name, signatory_title, phone_primary, phone_secondary,
         company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
-        ai_enabled, openrouter_model, whatsapp_notify_numbers, updated_at)
-       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+        ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, updated_at)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
        ON CONFLICT (id) DO UPDATE SET
          company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
          phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
          titan_email=EXCLUDED.titan_email, website_url=EXCLUDED.website_url, office_address=EXCLUDED.office_address,
          logo_url=EXCLUDED.logo_url, accent_color=EXCLUDED.accent_color, include_doc_list_in_email=EXCLUDED.include_doc_list_in_email,
          ai_enabled=EXCLUDED.ai_enabled, openrouter_model=EXCLUDED.openrouter_model,
-         whatsapp_notify_numbers=EXCLUDED.whatsapp_notify_numbers, updated_at=EXCLUDED.updated_at
+         whatsapp_notify_numbers=EXCLUDED.whatsapp_notify_numbers,
+         invoice_cheque_payee=EXCLUDED.invoice_cheque_payee,
+         next_transport_ref_seq=EXCLUDED.next_transport_ref_seq,
+         updated_at=EXCLUDED.updated_at
        RETURNING *`,
       [
         merged.company_name,
@@ -1690,6 +1715,8 @@ export async function updateCompanySettings(
         merged.ai_enabled,
         merged.openrouter_model,
         merged.whatsapp_notify_numbers || "0775220563",
+        merged.invoice_cheque_payee || "V.H.L. Gunasekara",
+        Number(merged.next_transport_ref_seq || 16),
         merged.updated_at,
       ]
     );
@@ -2154,6 +2181,323 @@ export async function deleteDriverDailyUpload(
     const idx = store.driver_daily_uploads.findIndex((u) => u.id === id);
     if (idx === -1) return null;
     const [removed] = store.driver_daily_uploads.splice(idx, 1);
+    return removed;
+  });
+}
+
+// ============================================================================
+// DAY-0 TRIP HIRES (Cusdec No + Transport Ref No before PO arrives)
+// ============================================================================
+
+export function formatTransportRef(seq: number): string {
+  return `H.F.Z - ${String(Math.max(1, seq)).padStart(3, "0")}`;
+}
+
+export async function getNextTransportRefSuggestion(): Promise<{
+  seq: number;
+  refNo: string;
+}> {
+  const settings = await getCompanySettings();
+  const seq = Number(settings.next_transport_ref_seq || 16);
+  return { seq, refNo: formatTransportRef(seq) };
+}
+
+function mapPgHireRow(row: Record<string, unknown>): TripHireRecord {
+  const num = (v: unknown) =>
+    v !== null && v !== undefined && v !== "" ? Number(v) : null;
+  return {
+    ...(row as unknown as TripHireRecord),
+    transport_charge: num(row.transport_charge),
+    stuffing_charges: num(row.stuffing_charges),
+    express_way_charges: num(row.express_way_charges),
+    boi_charges: num(row.boi_charges),
+    cargo_charges: num(row.cargo_charges),
+    other_charge_amount: num(row.other_charge_amount),
+    deduction: num(row.deduction),
+    staged_docs: Array.isArray(row.staged_docs) ? (row.staged_docs as HireStagedDoc[]) : [],
+    created_at: normalizePgDate(row.created_at),
+    updated_at: normalizePgDate(row.updated_at),
+  };
+}
+
+export async function listTripHires(
+  status?: "WAITING_FOR_PO" | "MATCHED" | "INVOICE_GENERATED" | "ALL"
+): Promise<TripHireRecord[]> {
+  let rows: TripHireRecord[] = [];
+  const mongo = await getMongoDb();
+
+  if (mongo) {
+    rows = await mongo
+      .collection<TripHireRecord>("trip_hires")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ trip_date: -1, created_at: -1 })
+      .toArray();
+  } else {
+    const pg = getPgPool();
+    if (pg) {
+      const res = await pg.query(
+        "SELECT * FROM trip_hires ORDER BY trip_date DESC, created_at DESC"
+      );
+      rows = res.rows.map((r) => mapPgHireRow(r));
+    } else {
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        const { data, error } = await supabase
+          .from("trip_hires")
+          .select("*")
+          .order("trip_date", { ascending: false })
+          .order("created_at", { ascending: false });
+        if (error) throw new Error(error.message);
+        rows = (data || []) as TripHireRecord[];
+      } else {
+        const store = await readLocalStore();
+        rows = [...store.trip_hires].sort((a, b) => {
+          if (b.trip_date !== a.trip_date) return b.trip_date.localeCompare(a.trip_date);
+          return b.created_at.localeCompare(a.created_at);
+        });
+      }
+    }
+  }
+
+  if (status && status !== "ALL") {
+    rows = rows.filter((r) => r.status === status);
+  }
+  return rows;
+}
+
+export async function getTripHireById(id: string): Promise<TripHireRecord | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return (
+      (await mongo
+        .collection<TripHireRecord>("trip_hires")
+        .findOne({ id }, { projection: { _id: 0 } })) || null
+    );
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query("SELECT * FROM trip_hires WHERE id=$1 LIMIT 1", [id]);
+    return res.rows[0] ? mapPgHireRow(res.rows[0]) : null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data } = await supabase.from("trip_hires").select("*").eq("id", id).maybeSingle();
+    return (data as TripHireRecord | null) || null;
+  }
+
+  const store = await readLocalStore();
+  return store.trip_hires.find((h) => h.id === id) || null;
+}
+
+export async function createTripHire(
+  input: Omit<
+    TripHireRecord,
+    "id" | "matched_po_id" | "matched_po_number" | "auto_invoice_doc_id" | "status" | "created_at" | "updated_at"
+  >
+): Promise<TripHireRecord> {
+  const now = new Date().toISOString();
+  const record: TripHireRecord = {
+    ...input,
+    id: crypto.randomUUID(),
+    transport_ref_no: input.transport_ref_no.trim(),
+    cusdec_no: input.cusdec_no.trim().toUpperCase(),
+    vehicle_no: input.vehicle_no.trim().toUpperCase(),
+    staged_docs: input.staged_docs || [],
+    matched_po_id: null,
+    matched_po_number: null,
+    auto_invoice_doc_id: null,
+    status: "WAITING_FOR_PO",
+    created_at: now,
+    updated_at: now,
+  };
+
+  // Advance sequence if it used the suggested H.F.Z - XXX number
+  const settings = await getCompanySettings();
+  const currentSeq = Number(settings.next_transport_ref_seq || 16);
+  const seqMatch = record.transport_ref_no.match(/(\d+)$/);
+  if (seqMatch && Number(seqMatch[1]) >= currentSeq) {
+    await updateCompanySettings({ next_transport_ref_seq: Number(seqMatch[1]) + 1 }).catch(
+      () => undefined
+    );
+  }
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<TripHireRecord>("trip_hires").insertOne({ ...record });
+    return record;
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `INSERT INTO trip_hires (id, transport_ref_no, cusdec_no, trip_date, vehicle_no, container_no, shipper,
+        transport_from, transport_to, start_date, start_time, end_date, end_time, total_km,
+        transport_charge, stuffing_charges, express_way_charges, boi_charges, cargo_charges,
+        other_charge_label, other_charge_amount, deduction, notes, staged_docs, status, created_by, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24::jsonb,$25,$26,$27,$28)
+       RETURNING *`,
+      [
+        record.id,
+        record.transport_ref_no,
+        record.cusdec_no,
+        record.trip_date,
+        record.vehicle_no,
+        record.container_no,
+        record.shipper,
+        record.transport_from,
+        record.transport_to,
+        record.start_date,
+        record.start_time,
+        record.end_date,
+        record.end_time,
+        record.total_km,
+        record.transport_charge,
+        record.stuffing_charges,
+        record.express_way_charges,
+        record.boi_charges,
+        record.cargo_charges,
+        record.other_charge_label,
+        record.other_charge_amount,
+        record.deduction,
+        record.notes,
+        JSON.stringify(record.staged_docs),
+        record.status,
+        record.created_by,
+        record.created_at,
+        record.updated_at,
+      ]
+    );
+    return mapPgHireRow(res.rows[0]);
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase.from("trip_hires").insert(record).select("*").single();
+    if (error) throw new Error(error.message);
+    return data as TripHireRecord;
+  }
+
+  return mutateLocalStore((store) => {
+    store.trip_hires.unshift(record);
+    return record;
+  });
+}
+
+export async function updateTripHire(
+  id: string,
+  patch: Partial<Omit<TripHireRecord, "id" | "created_at">>
+): Promise<TripHireRecord | null> {
+  const existing = await getTripHireById(id);
+  if (!existing) return null;
+  const now = new Date().toISOString();
+  const merged: TripHireRecord = {
+    ...existing,
+    ...patch,
+    cusdec_no:
+      patch.cusdec_no !== undefined ? patch.cusdec_no.trim().toUpperCase() : existing.cusdec_no,
+    vehicle_no:
+      patch.vehicle_no !== undefined ? patch.vehicle_no.trim().toUpperCase() : existing.vehicle_no,
+    updated_at: now,
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection<TripHireRecord>("trip_hires").updateOne({ id }, { $set: merged });
+    return merged;
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    const res = await pg.query(
+      `UPDATE trip_hires SET transport_ref_no=$1, cusdec_no=$2, trip_date=$3, vehicle_no=$4, container_no=$5,
+       shipper=$6, transport_from=$7, transport_to=$8, start_date=$9, start_time=$10, end_date=$11, end_time=$12,
+       total_km=$13, transport_charge=$14, stuffing_charges=$15, express_way_charges=$16, boi_charges=$17,
+       cargo_charges=$18, other_charge_label=$19, other_charge_amount=$20, deduction=$21, notes=$22,
+       staged_docs=$23::jsonb, matched_po_id=$24, matched_po_number=$25, auto_invoice_doc_id=$26,
+       status=$27, updated_at=$28 WHERE id=$29 RETURNING *`,
+      [
+        merged.transport_ref_no,
+        merged.cusdec_no,
+        merged.trip_date,
+        merged.vehicle_no,
+        merged.container_no,
+        merged.shipper,
+        merged.transport_from,
+        merged.transport_to,
+        merged.start_date,
+        merged.start_time,
+        merged.end_date,
+        merged.end_time,
+        merged.total_km,
+        merged.transport_charge,
+        merged.stuffing_charges,
+        merged.express_way_charges,
+        merged.boi_charges,
+        merged.cargo_charges,
+        merged.other_charge_label,
+        merged.other_charge_amount,
+        merged.deduction,
+        merged.notes,
+        JSON.stringify(merged.staged_docs),
+        merged.matched_po_id,
+        merged.matched_po_number,
+        merged.auto_invoice_doc_id,
+        merged.status,
+        merged.updated_at,
+        id,
+      ]
+    );
+    return res.rows[0] ? mapPgHireRow(res.rows[0]) : null;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("trip_hires")
+      .update(merged)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as TripHireRecord | null) || null;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.trip_hires.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    store.trip_hires[idx] = merged;
+    return merged;
+  });
+}
+
+export async function deleteTripHire(id: string): Promise<TripHireRecord | null> {
+  const existing = await getTripHireById(id);
+  if (!existing) return null;
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("trip_hires").deleteOne({ id });
+    return existing;
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query("DELETE FROM trip_hires WHERE id=$1", [id]);
+    return existing;
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("trip_hires").delete().eq("id", id);
+    return existing;
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.trip_hires.findIndex((h) => h.id === id);
+    if (idx === -1) return null;
+    const [removed] = store.trip_hires.splice(idx, 1);
     return removed;
   });
 }
