@@ -275,7 +275,7 @@ export function HiresPanel({
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             Add trips on the day you run them with the <strong>Cusdec Number</strong> and your{" "}
-            <strong>Ref No</strong> (example: <code>H.F.Z - 016</code>) plus Gate/BOI passes and
+            <strong>Ref No</strong> (example: <code>H.F.Z - 019</code>) plus Gate/BOI passes and
             charges. When the Hayleys PO email arrives later, the system matches the Cusdec Number
             and creates the Invoice automatically.
           </p>
@@ -315,7 +315,7 @@ export function HiresPanel({
             type="search"
             value={searchRef}
             onChange={(e) => setSearchRef(e.target.value)}
-            placeholder="Filter trips by Ref No (e.g. 016 or H.F.Z - 016), Cusdec, Lorry, or PO..."
+            placeholder="Filter trips by Ref No (e.g. 019 or H.F.Z - 019), Cusdec, Lorry, or PO..."
             className="w-full sm:w-96 px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold"
           />
           {searchRef.trim() && (
@@ -351,7 +351,7 @@ export function HiresPanel({
                 required
                 value={transportRefNo}
                 onChange={(e) => setTransportRefNo(e.target.value)}
-                placeholder="H.F.Z - 016"
+                placeholder="H.F.Z - 019"
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-indigo-800"
               />
             </div>

@@ -139,6 +139,12 @@ export function AdminDashboard({
     lastCheckedAt: string | null;
     error?: string | null;
   }>({ connectedEmail: null, titanEnabled: false, titanEmail: null, lastCheckedAt: null, error: null });
+  const [dbHealth, setDbHealth] = useState<{
+    checked: boolean;
+    persistentReady: boolean;
+    label: string;
+    error: string | null;
+  }>({ checked: false, persistentReady: true, label: "", error: null });
   const [seeding, setSeeding] = useState(false);
   const [zippingPoId, setZippingPoId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -155,6 +161,33 @@ export function AdminDashboard({
   const knownPoStateRef = useRef<Map<string, number>>(new Map());
   const initializedKnownRef = useRef(false);
   const handledDeepLinkRef = useRef(false);
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h) => {
+        if (!h) return;
+        const ready = Boolean(
+          h.mongoConnected || h.postgresConfigured || h.supabaseConfigured
+        );
+        const label = h.mongoConnected
+          ? "MongoDB Cloud + GridFS Connected"
+          : h.mongoConfigured
+            ? "MongoDB Configured But Disconnected!"
+            : h.postgresConfigured
+              ? "PostgreSQL Connected"
+              : h.supabaseConfigured
+                ? "Supabase Connected"
+                : "Local Disk Storage Only (Check DB Env)";
+        setDbHealth({
+          checked: true,
+          persistentReady: ready,
+          label,
+          error: h.mongoError || null,
+        });
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
@@ -720,6 +753,23 @@ export function AdminDashboard({
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {dbHealth.checked && !dbHealth.persistentReady && (
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Database Warning ({dbHealth.label}):</strong>{" "}
+              {dbHealth.error
+                ? `Cloud DB error: ${dbHealth.error}. Check MONGODB_URI / DATABASE_URL in server settings and download a backup first.`
+                : "No cloud database connected right now — download an Excel/JSON backup in Settings until MongoDB or PostgreSQL is connected."}
+            </span>
+            <Link
+              href="/settings"
+              className="px-3 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-bold shrink-0"
+            >
+              Check DB &amp; Backup
+            </Link>
           </div>
         )}
 

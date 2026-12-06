@@ -53,9 +53,11 @@ const DEFAULT_SETTINGS: CompanySettings = {
   openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
   whatsapp_notify_numbers: "0775220563",
   invoice_cheque_payee: "V.H.L. Gunasekara",
-  next_transport_ref_seq: 16,
+  next_transport_ref_seq: 19,
   updated_at: new Date().toISOString(),
 };
+
+export const MIN_TRANSPORT_REF_SEQ = 19;
 
 export function hashPin(pin: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
@@ -2257,7 +2259,10 @@ export async function advanceTransportRefIfUsed(refNo?: string | null): Promise<
   const num = extractTransportRefNumber(refNo);
   if (!num) return;
   const settings = await getCompanySettings();
-  const currentSeq = Number(settings.next_transport_ref_seq || 16);
+  const currentSeq = Math.max(
+    MIN_TRANSPORT_REF_SEQ,
+    Number(settings.next_transport_ref_seq || MIN_TRANSPORT_REF_SEQ)
+  );
   if (num >= currentSeq) {
     await updateCompanySettings({ next_transport_ref_seq: num + 1 }).catch(() => undefined);
   }
@@ -2272,7 +2277,10 @@ export async function getNextTransportRefSuggestion(): Promise<{
     listTripHires("ALL").catch(() => [] as TripHireRecord[]),
     listPORequests({ status: "ALL" }).catch(() => [] as PORequestRecord[]),
   ]);
-  let nextSeq = Number(settings.next_transport_ref_seq || 16);
+  let nextSeq = Math.max(
+    MIN_TRANSPORT_REF_SEQ,
+    Number(settings.next_transport_ref_seq || MIN_TRANSPORT_REF_SEQ)
+  );
 
   for (const h of hires) {
     const num = extractTransportRefNumber(h.transport_ref_no);
@@ -2403,7 +2411,10 @@ export async function createTripHire(
 
   // Advance sequence if it used the suggested H.F.Z - XXX number
   const settings = await getCompanySettings();
-  const currentSeq = Number(settings.next_transport_ref_seq || 16);
+  const currentSeq = Math.max(
+    MIN_TRANSPORT_REF_SEQ,
+    Number(settings.next_transport_ref_seq || MIN_TRANSPORT_REF_SEQ)
+  );
   const seqMatch = record.transport_ref_no.match(/(\d+)$/);
   if (seqMatch && Number(seqMatch[1]) >= currentSeq) {
     await updateCompanySettings({ next_transport_ref_seq: Number(seqMatch[1]) + 1 }).catch(

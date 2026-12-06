@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS company_settings (
   openrouter_model TEXT NOT NULL DEFAULT 'google/gemini-2.5-flash',
   whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563',
   invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara',
-  next_transport_ref_seq INTEGER NOT NULL DEFAULT 16,
+  next_transport_ref_seq INTEGER NOT NULL DEFAULT 19,
 
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

@@ -4,6 +4,9 @@ import {
   ArrowLeft,
   Bot,
   CheckCircle2,
+  Database,
+  Download,
+  FileSpreadsheet,
   Globe,
   Mail,
   Save,
@@ -507,7 +510,7 @@ export function SettingsView({
                 <input
                   type="number"
                   min={1}
-                  value={settings.next_transport_ref_seq ?? 16}
+                  value={settings.next_transport_ref_seq ?? 19}
                   onChange={(e) =>
                     setSettings({
                       ...settings,
@@ -518,7 +521,7 @@ export function SettingsView({
                 />
                 <p className="text-[10px] text-slate-500 mt-1">
                   Next auto ref: H.F.Z -{" "}
-                  {String(settings.next_transport_ref_seq ?? 16).padStart(3, "0")}
+                  {String(settings.next_transport_ref_seq ?? 19).padStart(3, "0")}
                 </p>
               </div>
             </div>
@@ -634,6 +637,36 @@ export function SettingsView({
             </div>
           </div>
         </form>
+
+        {/* Data Safety & One-Click Backup */}
+        <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Database className="w-4 h-4 text-emerald-600" />
+              Ref Book Ledger &amp; Offline Backup
+            </h2>
+            <p className="text-xs text-slate-600 max-w-2xl">
+              Download your complete <strong>Ref Book</strong> in Excel (all Ref numbers, dates, lorry numbers,
+              PO numbers, LKR amounts, and Paid / Unpaid status) or save a full JSON backup copy anytime.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <a
+              href="/api/backup?format=csv"
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              Download Ref Book (Excel CSV)
+            </a>
+            <a
+              href="/api/backup?format=json"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" />
+              Download Full Backup (JSON)
+            </a>
+          </div>
+        </div>
 
         {/* Live Email Test & Recent Dispatch Logs */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

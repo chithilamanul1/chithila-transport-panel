@@ -73,8 +73,8 @@ export function RefLookupModal({
               Find Everything by Reference Number
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enter the system Ref No from your handwritten book (example: <code>016</code> or{" "}
-              <code>H.F.Z - 016</code>) to view trip details, charges, POs, and documents.
+              Enter the system Ref No from your handwritten book (example: <code>019</code> or{" "}
+              <code>H.F.Z - 019</code>) to view trip details, charges, POs, and documents.
             </p>
           </div>
           <button
@@ -101,7 +101,7 @@ export function RefLookupModal({
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Type Ref No (e.g. 016, H.F.Z - 016, Cusdec, or PO)..."
+                placeholder="Type Ref No (e.g. 019, H.F.Z - 019, Cusdec, or PO)..."
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-indigo-600"
               />
             </div>
@@ -112,6 +112,13 @@ export function RefLookupModal({
             >
               {loading ? "Searching..." : "Search Ref"}
             </button>
+            <a
+              href="/api/backup?format=csv"
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Ref Book (Excel)
+            </a>
             {query.trim() && (
               <button
                 type="button"
@@ -167,7 +174,7 @@ export function RefLookupModal({
               <Truck className="w-8 h-8 text-slate-400 mx-auto" />
               <p className="font-bold text-slate-800 text-sm">No matching records found</p>
               <p className="text-xs text-slate-500">
-                Try just the number (like <code>16</code> or <code>016</code>) or make/save an invoice to record a new Ref No.
+                Try just the number (like <code>19</code> or <code>019</code>) or make/save an invoice to record a new Ref No.
               </p>
             </div>
           ) : (

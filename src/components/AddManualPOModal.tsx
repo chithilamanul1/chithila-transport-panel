@@ -429,7 +429,7 @@ export function AddManualPOModal({
                         type="text"
                         value={transportRefNo}
                         onChange={(e) => setTransportRefNo(e.target.value)}
-                        placeholder="e.g. H.F.Z - 016"
+                        placeholder="e.g. H.F.Z - 019"
                         className="flex-1 px-3 py-2 rounded-xl border border-indigo-200 bg-white text-sm font-bold text-indigo-800"
                       />
                       <button

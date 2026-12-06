@@ -148,7 +148,7 @@ export function InvoiceGeneratorModal({
   async function handleLookupByRef(overrideQuery?: string) {
     const q = (overrideQuery !== undefined ? overrideQuery : refSearchQuery).trim();
     if (!q) {
-      setError("Type a Ref No (for example: 016 or H.F.Z - 016) to load saved details.");
+      setError("Type a Ref No (for example: 019 or H.F.Z - 019) to load saved details.");
       return;
     }
     setError(null);
@@ -387,7 +387,7 @@ export function InvoiceGeneratorModal({
                       void handleLookupByRef();
                     }
                   }}
-                  placeholder="Type Ref No (e.g. 016 or H.F.Z - 016)"
+                  placeholder="Type Ref No (e.g. 019 or H.F.Z - 019)"
                   className="flex-1 min-w-44 px-3 py-1.5 rounded-xl border border-indigo-200 bg-white font-semibold"
                 />
                 <button
@@ -521,7 +521,7 @@ export function InvoiceGeneratorModal({
                     type="text"
                     value={form.transport_ref_no}
                     onChange={(e) => setForm({ ...form, transport_ref_no: e.target.value })}
-                    placeholder={nextAutoRef || "H.F.Z - 016"}
+                    placeholder={nextAutoRef || "H.F.Z - 019"}
                     className="w-full px-2.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50/30 font-extrabold text-indigo-800"
                   />
                   <span className="block text-[10px] text-slate-500 mt-0.5">

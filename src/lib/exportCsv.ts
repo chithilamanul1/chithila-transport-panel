@@ -1,4 +1,10 @@
-import { getDocTypeLabel, getPoDocChecklist, type PORequestRecord } from "./types";
+import { buildInvoicePayloadFromRefBundle, calculateInvoiceTotalBalance } from "./invoiceDefaults";
+import {
+  getDocTypeLabel,
+  getPoDocChecklist,
+  type PORequestRecord,
+  type RefLookupBundle,
+} from "./types";
 
 function escapeCsvCell(value: unknown): string {
   const str = String(value ?? "");
@@ -123,5 +129,112 @@ export function buildPOBillingCsv(pos: PORequestRecord[]): string {
 
   const body = rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
   // Prepend UTF-8 BOM so Microsoft Excel opens Unicode/LKR cleanly
+  return `\uFEFF${body}`;
+}
+
+export function buildRefBookLedgerCsv(bundles: RefLookupBundle[]): string {
+  const headers = [
+    "Ref No",
+    "Date",
+    "Lorry No",
+    "From",
+    "To",
+    "Shipper",
+    "Cusdec No",
+    "PO Number(s)",
+    "Invoice No",
+    "Amount (LKR)",
+    "Payment Status",
+    "Paid At",
+    "Trip / PO Status",
+    "Saved Files Count",
+    "Saved File Names",
+    "Notes",
+  ];
+
+  // Sort ascending by Ref sequence number so it reads just like a physical ledger book
+  const sorted = [...bundles].sort((a, b) => {
+    const numA = Number(a.transportRefNo.match(/(\d+)\s*$/)?.[1] || 999999);
+    const numB = Number(b.transportRefNo.match(/(\d+)\s*$/)?.[1] || 999999);
+    if (numA !== numB) return numA - numB;
+    return a.transportRefNo.localeCompare(b.transportRefNo);
+  });
+
+  const rows: string[][] = [headers];
+  let totalLkr = 0;
+  let paidLkr = 0;
+  let pendingLkr = 0;
+
+  for (const b of sorted) {
+    const inv = buildInvoicePayloadFromRefBundle(b);
+    const calcTotal = calculateInvoiceTotalBalance(inv);
+    const firstPo = b.pos[0];
+    const amount = calcTotal > 0 ? calcTotal : Number(firstPo?.invoice_amount || 0);
+    const payStatus =
+      b.pos.some((p) => p.payment_status === "PAID")
+        ? "PAID"
+        : b.pos.some((p) => p.payment_status === "INVOICED") || amount > 0
+          ? "INVOICED"
+          : "UNBILLED";
+    const paidAt = b.pos.find((p) => p.paid_at)?.paid_at || "";
+
+    if (amount > 0) {
+      totalLkr += amount;
+      if (payStatus === "PAID") paidLkr += amount;
+      else pendingLkr += amount;
+    }
+
+    const docNames = Array.from(
+      new Set([
+        ...(b.hire?.staged_docs || []).map((d) => d.file_name),
+        ...b.pos.flatMap((p) => (p.documents || []).map((d) => d.file_name)),
+      ])
+    );
+
+    const statusLabel = b.pos.length
+      ? b.pos.map((p) => `${p.po_number}:${p.status}`).join(" | ")
+      : b.hire?.status || "SAVED";
+
+    rows.push([
+      b.transportRefNo,
+      inv.invoice_date || b.hire?.trip_date || "",
+      inv.vehicle_no || "",
+      inv.transport_from || "",
+      inv.transport_to || "",
+      inv.shipper || "",
+      inv.cusdec_no || "",
+      inv.po_numbers.replace(/\n+/g, ", "),
+      inv.invoice_no || "",
+      amount > 0 ? amount.toFixed(2) : "",
+      payStatus === "PAID" ? "PAID (DONE)" : payStatus === "INVOICED" ? "UNPAID / BILL SENT" : "UNBILLED",
+      formatSlDate(paidAt),
+      statusLabel,
+      String(docNames.length),
+      docNames.join("; "),
+      b.hire?.notes || firstPo?.notes || "",
+    ]);
+  }
+
+  rows.push([]);
+  rows.push([
+    `TOTAL (${sorted.length} Refs)`,
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "Summary LKR:",
+    totalLkr.toFixed(2),
+    `Paid: ${paidLkr.toFixed(2)} | Pending: ${pendingLkr.toFixed(2)}`,
+    "",
+    "",
+    "",
+    "",
+    "",
+  ]);
+
+  const body = rows.map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
   return `\uFEFF${body}`;
 }

@@ -38,7 +38,8 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_data JSONB;
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563';
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara';
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS next_transport_ref_seq INTEGER NOT NULL DEFAULT 16;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS next_transport_ref_seq INTEGER NOT NULL DEFAULT 19;
+      UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19;
 
       CREATE TABLE IF NOT EXISTS trip_hires (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
