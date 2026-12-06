@@ -227,3 +227,11 @@ CREATE TABLE IF NOT EXISTS trip_hires (
 
 CREATE INDEX IF NOT EXISTS idx_trip_hires_cusdec ON trip_hires(cusdec_no);
 CREATE INDEX IF NOT EXISTS idx_trip_hires_status ON trip_hires(status);
+
+-- 10. Persistent Stored Files (Survives container rebuilds when local disk is ephemeral)
+CREATE TABLE IF NOT EXISTS stored_files (
+  storage_path TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  data BYTEA NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -19,7 +19,9 @@ export async function GET(request: Request) {
 
   try {
     const buffer = await readStoredFile(filePath);
-    const filename = path.basename(filePath);
+    const filename = path.posix
+      .basename(filePath.replace(/\\/g, "/"))
+      .replace(/["\r\n]/g, "_");
     const lower = filename.toLowerCase();
 
     let contentType = "application/octet-stream";
@@ -40,6 +42,9 @@ export async function GET(request: Request) {
       },
     });
   } catch {
-    return NextResponse.json({ error: "File not found" }, { status: 404 });
+    return NextResponse.json(
+      { error: "File not found. If this file was uploaded before persistent database storage was enabled, please re-upload it once." },
+      { status: 404 }
+    );
   }
 }
