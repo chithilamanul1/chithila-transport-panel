@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   const driverId = url.searchParams.get("driverId") || undefined;
 
   try {
-    const logs = await listDriverBattaLogs(driverId);
+    const logs = await listDriverBattaLogs({ driverId });
     return NextResponse.json({ ok: true, logs });
   } catch (err) {
     return NextResponse.json(
@@ -47,13 +47,11 @@ export async function POST(request: Request) {
       driver_name: body.driver_name,
       trip_date: body.trip_date,
       vehicle_no: body.vehicle_no || "",
+      route: body.route || "",
       ref_no: body.ref_no || null,
-      destination: body.destination || null,
       batta_amount: Number(body.batta_amount) || 0,
       advance_amount: Number(body.advance_amount) || 0,
       notes: body.notes || null,
-      payment_status: body.payment_status || "PENDING",
-      paid_at: body.paid_at || null,
     });
 
     return NextResponse.json({ ok: true, log: created });

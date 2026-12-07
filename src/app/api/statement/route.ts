@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     const [pos, hires] = await Promise.all([
       listPORequests({ includeDeleted: false }),
-      listTripHires({ includeDeleted: false }),
+      listTripHires("ALL", { includeDeleted: false }),
     ]);
 
     const now = Date.now();

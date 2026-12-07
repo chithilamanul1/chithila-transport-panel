@@ -2184,11 +2184,6 @@ export async function listDriverDailyUploads(params?: {
   if (params?.driverId?.trim()) {
     rows = rows.filter((r) => r.driver_id === params.driverId);
   }
-  if (params?.onlyDeleted) {
-    items = items.filter((p) => Boolean(p.deleted_at));
-  } else if (!params?.includeDeleted) {
-    items = items.filter((p) => !p.deleted_at);
-  }
 
   if (params?.status && params.status !== "ALL") {
     rows = rows.filter((r) => r.status === params.status);
@@ -2210,6 +2205,11 @@ export async function createDriverDailyUpload(input: {
   storage_path: string;
   file_url: string;
   notes?: string | null;
+  trip_started_at?: string | null;
+  trip_finished_at?: string | null;
+  waiting_hours?: number | null;
+  batta_amount?: number | null;
+  advance_amount?: number | null;
 }): Promise<DriverDailyUploadRecord> {
   const now = new Date().toISOString();
   const record: DriverDailyUploadRecord = {
@@ -2226,6 +2226,11 @@ export async function createDriverDailyUpload(input: {
     storage_path: input.storage_path,
     file_url: input.file_url,
     notes: input.notes?.trim() || null,
+    trip_started_at: input.trip_started_at || null,
+    trip_finished_at: input.trip_finished_at || null,
+    waiting_hours: input.waiting_hours || null,
+    batta_amount: input.batta_amount || null,
+    advance_amount: input.advance_amount || null,
     matched_po_id: null,
     matched_po_number: null,
     match_reason: null,
@@ -3224,7 +3229,7 @@ export async function checkForWarnings(candidate: {
     );
 
     if (historical.length >= 2) {
-      const charges = historical.map(h => h.transport_charge).sort((a, b) => a - b);
+      const charges = historical.map(h => h.transport_charge as number).sort((a, b) => a - b);
       const median = charges[Math.floor(charges.length / 2)];
       const diff = Math.abs(candidate.charge - median);
       const pct = (diff / median) * 100;

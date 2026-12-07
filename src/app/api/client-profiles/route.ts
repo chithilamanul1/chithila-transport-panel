@@ -28,7 +28,7 @@ export async function POST(request: Request) {
 
   try {
     const body = (await request.json()) as ClientProfile;
-    if (!body.client_name?.trim()) {
+    if (!body.name?.trim()) {
       return NextResponse.json({ error: "Client name is required" }, { status: 400 });
     }
 

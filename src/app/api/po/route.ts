@@ -6,7 +6,9 @@ import {
   getPORequestById,
   getPORequestByNumber,
   listPORequests,
+  listTripHires,
 } from "@/lib/db";
+import { buildRefLookupBundles } from "@/lib/refMatcher";
 import { matchHiresToPOs } from "@/lib/hireMatcher";
 import {
   buildAndSavePoZip,
@@ -30,6 +32,8 @@ export async function GET(request: Request) {
   const vehicle = url.searchParams.get("vehicle") || "";
 
   let items = await listPORequests({ status, search, vehicle });
+  const hires = await listTripHires("ALL");
+  const bundles = buildRefLookupBundles(items, hires);
 
   // Prioritize the driver's assigned lorry at the top when viewing on /driver
   if (user.role === "DRIVER" && user.assigned_vehicle) {
@@ -41,7 +45,7 @@ export async function GET(request: Request) {
     });
   }
 
-  return NextResponse.json({ pos: items });
+  return NextResponse.json({ pos: items, bundles });
 }
 
 function parseJsonArray<T>(raw: FormDataEntryValue | null): T[] {

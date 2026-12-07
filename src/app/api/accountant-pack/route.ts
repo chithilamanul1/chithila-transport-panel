@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   try {
     const [allPos, allHires] = await Promise.all([
       listPORequests({ includeDeleted: false }),
-      listTripHires({ includeDeleted: false }),
+      listTripHires("ALL", { includeDeleted: false }),
     ]);
 
     // Filter to selected month

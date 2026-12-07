@@ -131,6 +131,7 @@ export function AdminDashboard({
   const [showFilters, setShowFilters] = useState(false);
 
   const [pos, setPos] = useState<PORequestRecord[]>([]);
+  const [allBundles, setAllBundles] = useState<RefLookupBundle[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [autoPollEnabled, setAutoPollEnabled] = useState(true);
@@ -225,6 +226,7 @@ export function AdminDashboard({
       const data = await res.json();
       const loaded = (data.pos || []) as PORequestRecord[];
       setPos(loaded);
+      setAllBundles(data.bundles || []);
 
       // Handle ?po=<PO_NUMBER> deep link from WhatsApp / Discord / Web notification
       if (!handledDeepLinkRef.current && typeof window !== "undefined") {

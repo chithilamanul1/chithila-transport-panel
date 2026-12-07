@@ -20,8 +20,8 @@ export async function POST(request: Request) {
       paid_at?: string | null;
     };
 
-    if (!body.type || !body.id) {
-      return NextResponse.json({ error: "type and id are required" }, { status: 400 });
+    if (!body.type || !body.id || !body.payment_status) {
+      return NextResponse.json({ error: "type, id, and payment_status are required" }, { status: 400 });
     }
 
     const updated = await updatePaymentDetails({

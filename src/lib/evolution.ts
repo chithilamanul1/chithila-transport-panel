@@ -84,7 +84,7 @@ export async function processWhatsAppAssistantQuery(text: string): Promise<strin
 
   const [allPos, allHires] = await Promise.all([
     listPORequests({ includeDeleted: false }),
-    listTripHires({ includeDeleted: false }),
+    listTripHires("ALL", { includeDeleted: false }),
   ]);
 
   // 2. Ref lookup (e.g. "ref 019", "ref19", "hfz 019", "h.f.z - 019")

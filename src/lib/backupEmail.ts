@@ -15,7 +15,7 @@ export async function sendWeeklyBackupEmail(options?: { recipientEmail?: string 
 
   const [pos, hires, uploads] = await Promise.all([
     listPORequests({ includeDeleted: true }),
-    listTripHires({ includeDeleted: true }),
+    listTripHires("ALL", { includeDeleted: true }),
     listDriverDailyUploads(),
   ]);
 

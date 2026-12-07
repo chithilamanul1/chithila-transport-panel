@@ -35,7 +35,7 @@ export async function sendDiscordAlert(params: {
   }
 }
 
-function canonicalSriLankaNumber(raw: string): string {
+export function canonicalSriLankaNumber(raw: string): string {
   const digits = raw.replace(/\D/g, "");
   if (!digits) return "";
   if (digits.startsWith("0") && digits.length === 10) {
