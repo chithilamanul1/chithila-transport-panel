@@ -1,10 +1,34 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import {
+  getEvolutionConfig,
+  getEvolutionConnectData,
+  getEvolutionConnectionStatus,
+} from "@/lib/evolution";
 
 export async function GET() {
   const user = await getSessionUser();
   if (!user || user.role !== "ADMIN") {
     return NextResponse.json({ error: "Admin access required" }, { status: 403 });
+  }
+
+  // Check Evolution API first
+  const evoConfig = await getEvolutionConfig();
+  if (evoConfig.apiUrl && evoConfig.apiKey && evoConfig.enabled !== false) {
+    const evoStatus = await getEvolutionConnectionStatus();
+    if (evoStatus.configured) {
+      return NextResponse.json({
+        configured: true,
+        provider: "evolution",
+        status: evoStatus.connected ? "connected" : evoStatus.state === "connecting" ? "connecting" : evoStatus.state,
+        phoneNumber: evoStatus.ownerPhone || null,
+        profileName: evoStatus.profileName || null,
+        instanceName: evoStatus.instanceName,
+        message: evoStatus.connected
+          ? `Connected to WhatsApp via Evolution API (${evoStatus.ownerPhone || evoStatus.instanceName})`
+          : evoStatus.error || "Evolution API ready for QR scan or connection.",
+      });
+    }
   }
 
   const bridgeUrl = process.env.WHATSAPP_BRIDGE_URL?.trim();
@@ -39,6 +63,22 @@ export async function POST() {
   const user = await getSessionUser();
   if (!user || user.role !== "ADMIN") {
     return NextResponse.json({ error: "Admin access required" }, { status: 403 });
+  }
+
+  // If Evolution API is configured, request connection / QR code
+  const evoConfig = await getEvolutionConfig();
+  if (evoConfig.apiUrl && evoConfig.apiKey && evoConfig.enabled !== false) {
+    const conn = await getEvolutionConnectData();
+    if (conn.ok) {
+      return NextResponse.json({
+        ok: true,
+        provider: "evolution",
+        status: conn.connected ? "connected" : "connecting",
+        qrDataUrl: conn.base64 || null,
+        pairingCode: conn.pairingCode || null,
+        message: conn.message,
+      });
+    }
   }
 
   const bridgeUrl = process.env.WHATSAPP_BRIDGE_URL?.trim();

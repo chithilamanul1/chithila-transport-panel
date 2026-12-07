@@ -118,6 +118,12 @@ const DEFAULT_SETTINGS: CompanySettings = {
   invoice_cheque_payee: "V.H.L. Gunasekara",
   next_transport_ref_seq: 19,
   book_001_018_imported: false,
+  evolution_api_url: process.env.EVOLUTION_API_URL || "",
+  evolution_api_key: process.env.EVOLUTION_API_KEY || "",
+  evolution_instance_name: process.env.EVOLUTION_INSTANCE_NAME || "chithila",
+  evolution_enabled: process.env.EVOLUTION_ENABLED === "true" || false,
+  weekly_backup_enabled: true,
+  weekly_backup_email: "",
   updated_at: new Date().toISOString(),
 };
 
@@ -1893,8 +1899,10 @@ export async function updateCompanySettings(
     const res = await pg.query(
       `INSERT INTO company_settings (id, company_name, signatory_name, signatory_title, phone_primary, phone_secondary,
         company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
-        ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, book_001_018_imported, updated_at)
-       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+        ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, book_001_018_imported,
+        evolution_api_url, evolution_api_key, evolution_instance_name, evolution_enabled, weekly_backup_enabled, weekly_backup_email,
+        updated_at)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
        ON CONFLICT (id) DO UPDATE SET
          company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
          phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
@@ -1905,6 +1913,12 @@ export async function updateCompanySettings(
          invoice_cheque_payee=EXCLUDED.invoice_cheque_payee,
          next_transport_ref_seq=EXCLUDED.next_transport_ref_seq,
          book_001_018_imported=EXCLUDED.book_001_018_imported,
+         evolution_api_url=EXCLUDED.evolution_api_url,
+         evolution_api_key=EXCLUDED.evolution_api_key,
+         evolution_instance_name=EXCLUDED.evolution_instance_name,
+         evolution_enabled=EXCLUDED.evolution_enabled,
+         weekly_backup_enabled=EXCLUDED.weekly_backup_enabled,
+         weekly_backup_email=EXCLUDED.weekly_backup_email,
          updated_at=EXCLUDED.updated_at
        RETURNING *`,
       [
@@ -1926,6 +1940,12 @@ export async function updateCompanySettings(
         merged.invoice_cheque_payee || "V.H.L. Gunasekara",
         Number(merged.next_transport_ref_seq || 19),
         Boolean(merged.book_001_018_imported),
+        merged.evolution_api_url || "",
+        merged.evolution_api_key || "",
+        merged.evolution_instance_name || "chithila",
+        Boolean(merged.evolution_enabled),
+        merged.weekly_backup_enabled !== false,
+        merged.weekly_backup_email || "",
         merged.updated_at,
       ]
     );

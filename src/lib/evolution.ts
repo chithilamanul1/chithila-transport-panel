@@ -8,23 +8,395 @@ export interface EvolutionSendTextParams {
   message: string;
 }
 
-export async function sendEvolutionWhatsApp(params: EvolutionSendTextParams): Promise<{ ok: boolean; error?: string }> {
+export interface EvolutionConfig {
+  apiUrl: string;
+  apiKey: string;
+  instance: string;
+  enabled: boolean;
+}
+
+export async function getEvolutionConfig(): Promise<EvolutionConfig> {
   const settings = await getCompanySettings().catch(() => null);
+  const apiUrl = (settings?.evolution_api_url || process.env.EVOLUTION_API_URL || "").trim().replace(/\/$/, "");
+  const apiKey = (settings?.evolution_api_key || process.env.EVOLUTION_API_KEY || "").trim();
+  const instance = (settings?.evolution_instance_name || process.env.EVOLUTION_INSTANCE_NAME || "chithila").trim();
+  const enabled = Boolean(settings?.evolution_enabled ?? (process.env.EVOLUTION_ENABLED === "true"));
 
-  const apiUrl = settings?.evolution_api_url || process.env.EVOLUTION_API_URL;
-  const apiKey = settings?.evolution_api_key || process.env.EVOLUTION_API_KEY;
-  const instance = settings?.evolution_instance_name || process.env.EVOLUTION_INSTANCE_NAME || "chithila";
+  return { apiUrl, apiKey, instance, enabled };
+}
 
-  const targetNumber = canonicalSriLankaNumber(params.to);
+export interface EvolutionConnectionStatus {
+  configured: boolean;
+  enabled: boolean;
+  state: "open" | "connecting" | "close" | "not_created" | "offline";
+  connected: boolean;
+  instanceName: string;
+  ownerPhone?: string | null;
+  profileName?: string | null;
+  profilePictureUrl?: string | null;
+  apiUrl?: string;
+  error?: string | null;
+}
+
+/**
+ * Checks the connection state of the Evolution API instance
+ */
+export async function getEvolutionConnectionStatus(): Promise<EvolutionConnectionStatus> {
+  const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
+
+  if (!apiUrl || !apiKey) {
+    return {
+      configured: false,
+      enabled,
+      state: "offline",
+      connected: false,
+      instanceName: instance,
+      apiUrl: apiUrl || undefined,
+      error: "Evolution API URL and API Key must be configured in Settings.",
+    };
+  }
+
+  try {
+    // 1. Query connection state
+    const stateRes = await fetch(`${apiUrl}/instance/connectionState/${instance}`, {
+      headers: { apikey: apiKey },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    const stateData = await stateRes.json().catch(() => ({}));
+
+    // If instance is not found (404), mark as not_created
+    if (stateRes.status === 404 || stateData?.error === "Not Found" || stateData?.message?.includes?.("not found")) {
+      return {
+        configured: true,
+        enabled,
+        state: "not_created",
+        connected: false,
+        instanceName: instance,
+        apiUrl,
+        error: `Instance "${instance}" does not exist yet. Click Connect to create it.`,
+      };
+    }
+
+    const rawState =
+      stateData?.instance?.state ||
+      stateData?.state ||
+      stateData?.status ||
+      (stateRes.ok ? "connecting" : "offline");
+
+    const state: EvolutionConnectionStatus["state"] =
+      rawState === "open" ? "open" : rawState === "connecting" ? "connecting" : rawState === "close" ? "close" : "offline";
+
+    const connected = state === "open";
+
+    // 2. If connected or checking details, fetch instance info (owner number & profile name)
+    let ownerPhone: string | null = null;
+    let profileName: string | null = null;
+    let profilePictureUrl: string | null = null;
+
+    try {
+      const fetchRes = await fetch(`${apiUrl}/instance/fetchInstances?instanceName=${instance}`, {
+        headers: { apikey: apiKey },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (fetchRes.ok) {
+        const fetchJson = await fetchRes.json().catch(() => null);
+        const instObj = Array.isArray(fetchJson)
+          ? fetchJson.find((i: Record<string, unknown>) => {
+              const obj = (i.instance as Record<string, unknown>) || i;
+              return obj.instanceName === instance || obj.name === instance;
+            }) || fetchJson[0]
+          : fetchJson?.instance || fetchJson;
+
+        const actualInst = (instObj?.instance || instObj) as Record<string, unknown> | undefined;
+        if (actualInst) {
+          const rawOwner = String(actualInst.owner || actualInst.ownerJid || actualInst.phoneNumber || "");
+          ownerPhone = rawOwner ? rawOwner.replace(/@.*$/, "").replace(/\D/g, "") : null;
+          profileName = (actualInst.profileName as string) || (actualInst.name as string) || null;
+          profilePictureUrl = (actualInst.profilePictureUrl as string) || null;
+        }
+      }
+    } catch {
+      // Non-critical fetch of profile info
+    }
+
+    return {
+      configured: true,
+      enabled,
+      state,
+      connected,
+      instanceName: instance,
+      ownerPhone,
+      profileName,
+      profilePictureUrl,
+      apiUrl,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      enabled,
+      state: "offline",
+      connected: false,
+      instanceName: instance,
+      apiUrl,
+      error: err instanceof Error ? err.message : "Unable to reach Evolution API server",
+    };
+  }
+}
+
+export interface EvolutionConnectResult {
+  ok: boolean;
+  state?: string;
+  connected?: boolean;
+  base64?: string | null;
+  code?: string | null;
+  pairingCode?: string | null;
+  count?: number;
+  message?: string;
+  error?: string;
+}
+
+/**
+ * Creates or connects to the Evolution API instance and returns the QR code or pairing code
+ */
+export async function getEvolutionConnectData(options?: {
+  number?: string;
+  appUrl?: string;
+}): Promise<EvolutionConnectResult> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+
+  if (!apiUrl || !apiKey) {
+    return { ok: false, error: "Evolution API URL and API Key are not configured." };
+  }
+
+  try {
+    // 1. Ensure instance exists. If not, create it.
+    const checkRes = await fetch(`${apiUrl}/instance/connectionState/${instance}`, {
+      headers: { apikey: apiKey },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (checkRes.status === 404) {
+      // Create the instance
+      const createRes = await fetch(`${apiUrl}/instance/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          instanceName: instance,
+          token: instance,
+          qrcode: true,
+          integration: "WHATSAPP-BAILEYS",
+          reject_call: false,
+          msg_call: "Calls are not accepted on this automated transport dispatch number.",
+          groups_ignore: true,
+          always_online: true,
+          read_messages: true,
+          read_status: false,
+          sync_full_history: false,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok && createRes.status !== 403 && !createData?.message?.includes?.("already in use")) {
+        return {
+          ok: false,
+          error: createData?.message || `Failed to create instance "${instance}" (HTTP ${createRes.status})`,
+        };
+      }
+    }
+
+    // 2. Request connection / QR code or pairing code
+    let connectUrl = `${apiUrl}/instance/connect/${instance}`;
+    if (options?.number) {
+      const cleanNumber = canonicalSriLankaNumber(options.number) || options.number.replace(/\D/g, "");
+      if (cleanNumber) {
+        connectUrl += `?number=${cleanNumber}`;
+      }
+    }
+
+    const connRes = await fetch(connectUrl, {
+      headers: { apikey: apiKey },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const connData = await connRes.json().catch(() => ({}));
+
+    // If already connected
+    const state = connData?.instance?.state || connData?.state || (connData?.instance ? "open" : undefined);
+    if (state === "open" || connData?.message === "Instance already connected") {
+      // Also ensure webhook is set up
+      await setupEvolutionWebhook(options?.appUrl).catch(() => undefined);
+      return {
+        ok: true,
+        connected: true,
+        state: "open",
+        message: "WhatsApp is already connected and active!",
+      };
+    }
+
+    // Extract QR code or Pairing Code
+    let base64 = connData?.base64 || connData?.qrcode?.base64 || null;
+    if (base64 && typeof base64 === "string" && !base64.startsWith("data:")) {
+      base64 = `data:image/png;base64,${base64}`;
+    }
+
+    const code = connData?.code || connData?.qrcode?.code || null;
+    const pairingCode = connData?.pairingCode || connData?.qrcode?.pairingCode || null;
+
+    // Automatically set up webhook on the instance so inbound messages trigger our AI assistant
+    setupEvolutionWebhook(options?.appUrl).catch((e) =>
+      console.warn("Auto webhook setup error (non-fatal):", e)
+    );
+
+    return {
+      ok: true,
+      connected: false,
+      state: "connecting",
+      base64,
+      code,
+      pairingCode,
+      count: connData?.count,
+      message: pairingCode
+        ? `Enter pairing code ${pairingCode} in WhatsApp > Linked Devices > Link with phone number`
+        : "Scan the QR code in WhatsApp > Linked Devices to connect.",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to initiate Evolution WhatsApp connection",
+    };
+  }
+}
+
+/**
+ * Disconnects / logs out the Evolution WhatsApp instance
+ */
+export async function disconnectEvolutionInstance(): Promise<{ ok: boolean; error?: string }> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+  if (!apiUrl || !apiKey) {
+    return { ok: false, error: "Evolution API URL and API Key are not configured." };
+  }
+
+  try {
+    const res = await fetch(`${apiUrl}/instance/logout/${instance}`, {
+      method: "DELETE",
+      headers: { apikey: apiKey },
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && res.status !== 404) {
+      return { ok: false, error: data?.message || `Logout failed with status ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to disconnect WhatsApp instance",
+    };
+  }
+}
+
+/**
+ * Restarts the Evolution WhatsApp instance
+ */
+export async function restartEvolutionInstance(): Promise<{ ok: boolean; error?: string }> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+  if (!apiUrl || !apiKey) {
+    return { ok: false, error: "Evolution API URL and API Key are not configured." };
+  }
+
+  try {
+    const res = await fetch(`${apiUrl}/instance/restart/${instance}`, {
+      method: "POST",
+      headers: { apikey: apiKey },
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data?.message || `Restart failed with status ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to restart WhatsApp instance",
+    };
+  }
+}
+
+/**
+ * Configures Evolution API webhook to point to our portal so incoming messages trigger the AI assistant
+ */
+export async function setupEvolutionWebhook(appUrl?: string): Promise<{ ok: boolean; webhookUrl?: string; error?: string }> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+  if (!apiUrl || !apiKey) {
+    return { ok: false, error: "Evolution API URL and API Key are not configured." };
+  }
+
+  const base = (
+    appUrl ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    "https://chithilatransport.lk"
+  ).replace(/\/$/, "");
+
+  const webhookUrl = `${base}/api/whatsapp/webhook`;
+
+  try {
+    const res = await fetch(`${apiUrl}/webhook/set/${instance}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: apiKey,
+      },
+      body: JSON.stringify({
+        webhook: {
+          enabled: true,
+          url: webhookUrl,
+          byEvents: false,
+          base64: false,
+          events: [
+            "MESSAGES_UPSERT",
+            "MESSAGES_UPDATE",
+            "CONNECTION_UPDATE",
+          ],
+        },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data?.message || `Webhook configuration returned HTTP ${res.status}` };
+    }
+    return { ok: true, webhookUrl };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to set up Evolution webhook",
+    };
+  }
+}
+
+/**
+ * Sends a WhatsApp text message with high reliability across Evolution v1 and v2
+ */
+export async function sendEvolutionWhatsApp(params: EvolutionSendTextParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
+  const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
+
+  const targetNumber = canonicalSriLankaNumber(params.to) || params.to.replace(/\D/g, "");
   if (!targetNumber) {
     return { ok: false, error: "Invalid target number" };
   }
 
-  // If Evolution API is configured, use Evolution API
-  if (apiUrl && apiKey) {
+  // If Evolution API is configured and enabled, send via Evolution
+  if (apiUrl && apiKey && enabled !== false) {
     try {
-      const cleanUrl = apiUrl.replace(/\/$/, "");
-      const res = await fetch(`${cleanUrl}/message/sendText/${instance}`, {
+      // First try standard Evolution payload (compatible with both v1 and v2)
+      const res = await fetch(`${apiUrl}/message/sendText/${instance}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -32,30 +404,50 @@ export async function sendEvolutionWhatsApp(params: EvolutionSendTextParams): Pr
         },
         body: JSON.stringify({
           number: targetNumber,
+          text: params.message,
+          textMessage: {
+            text: params.message,
+          },
           options: {
             delay: 1200,
             presence: "composing",
             linkPreview: false,
           },
-          textMessage: {
-            text: params.message,
-          },
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(12000),
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        return { ok: false, error: data?.message || `HTTP ${res.status}` };
+      if (res.ok) {
+        return { ok: true, messageId: data?.key?.id || data?.id };
       }
-      return { ok: true };
+
+      // If failed, try simplified v2 plain payload
+      const retryRes = await fetch(`${apiUrl}/message/sendText/${instance}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          number: targetNumber,
+          text: params.message,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+
+      const retryData = await retryRes.json().catch(() => ({}));
+      if (retryRes.ok) {
+        return { ok: true, messageId: retryData?.key?.id || retryData?.id };
+      }
+
+      console.warn("Evolution API sendText failed:", retryData?.message || data?.message);
     } catch (err) {
-      console.warn("Evolution API send failed:", err);
-      // Fallback to bridge if evolution fails
+      console.warn("Evolution API request error:", err);
     }
   }
 
-  // Fallback to existing WhatsApp bridge
+  // Fallback to existing WhatsApp bridge if configured
   return sendWhatsAppMessage({
     to: targetNumber,
     message: params.message,

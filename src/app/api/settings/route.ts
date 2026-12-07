@@ -32,6 +32,12 @@ const settingsSchema = z.object({
   whatsapp_notify_numbers: z.string().max(240).optional(),
   invoice_cheque_payee: z.string().max(160).optional(),
   next_transport_ref_seq: z.number().int().min(1).max(999999).optional(),
+  evolution_api_url: z.string().max(300).optional(),
+  evolution_api_key: z.string().max(300).optional(),
+  evolution_instance_name: z.string().max(100).optional(),
+  evolution_enabled: z.boolean().optional(),
+  weekly_backup_enabled: z.boolean().optional(),
+  weekly_backup_email: z.string().max(160).optional(),
 });
 
 export async function GET() {
@@ -68,6 +74,11 @@ export async function GET() {
           process.env.WHATSAPP_PHONE_NUMBER_ID?.trim()
       ),
       whatsappBridgeConfigured: Boolean(process.env.WHATSAPP_BRIDGE_SECRET?.trim()),
+      evolutionConfigured: Boolean(
+        (settings.evolution_api_url || process.env.EVOLUTION_API_URL) &&
+          (settings.evolution_api_key || process.env.EVOLUTION_API_KEY)
+      ),
+      evolutionEnabled: Boolean(settings.evolution_enabled),
     },
     submissionLogs,
     whatsappLogs,

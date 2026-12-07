@@ -8,11 +8,19 @@ import {
   Download,
   FileSpreadsheet,
   Globe,
+  Key,
+  Link2,
   Mail,
+  MessageSquare,
+  Phone,
+  QrCode,
+  RefreshCw,
   Save,
   Send,
   Server,
+  Smartphone,
   Sparkles,
+  Unlink,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -44,7 +52,145 @@ export function SettingsView({
   const [syncingBook, setSyncingBook] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  // Evolution API state
+  const [evoStatus, setEvoStatus] = useState<{
+    configured: boolean;
+    enabled: boolean;
+    state: string;
+    connected: boolean;
+    instanceName?: string;
+    ownerPhone?: string | null;
+    profileName?: string | null;
+    apiUrl?: string;
+    error?: string | null;
+  } | null>(null);
+  const [evoLoading, setEvoLoading] = useState(false);
+  const [evoQr, setEvoQr] = useState<string | null>(null);
+  const [evoPairingCode, setEvoPairingCode] = useState<string | null>(null);
+  const [evoPairingPhone, setEvoPairingPhone] = useState("");
+  const [evoPairingMode, setEvoPairingMode] = useState<"qr" | "code">("qr");
+  const [evoTestPhone, setEvoTestPhone] = useState("0775220563");
+  const [evoTestingMsg, setEvoTestingMsg] = useState(false);
+  const [evoTestResult, setEvoTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [evoWebhookResult, setEvoWebhookResult] = useState<string | null>(null);
+
+  async function fetchEvoStatus() {
+    try {
+      const res = await fetch("/api/whatsapp/evolution");
+      if (res.ok) {
+        const data = await res.json();
+        setEvoStatus(data);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleConnectEvo(phone?: string) {
+    setEvoLoading(true);
+    setEvoTestResult(null);
+    try {
+      const res = await fetch("/api/whatsapp/evolution", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: phone ? "pairing-code" : "connect",
+          phoneNumber: phone,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        if (data.connected) {
+          setEvoQr(null);
+          setEvoPairingCode(null);
+          await fetchEvoStatus();
+        } else {
+          setEvoQr(data.base64 || null);
+          setEvoPairingCode(data.pairingCode || null);
+        }
+      } else {
+        alert(data.error || "Failed to initiate WhatsApp connection");
+      }
+    } catch {
+      alert("Network error connecting to Evolution API");
+    } finally {
+      setEvoLoading(false);
+    }
+  }
+
+  async function handleDisconnectEvo() {
+    if (!confirm("Are you sure you want to disconnect WhatsApp from Evolution API?")) return;
+    setEvoLoading(true);
+    try {
+      await fetch("/api/whatsapp/evolution", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "disconnect" }),
+      });
+      setEvoQr(null);
+      setEvoPairingCode(null);
+      await fetchEvoStatus();
+    } finally {
+      setEvoLoading(false);
+    }
+  }
+
+  async function handleSetupWebhook() {
+    setEvoLoading(true);
+    setEvoWebhookResult(null);
+    try {
+      const res = await fetch("/api/whatsapp/evolution", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "setup-webhook" }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setEvoWebhookResult(`Webhook linked successfully: ${data.webhookUrl}`);
+      } else {
+        setEvoWebhookResult(`Failed: ${data.error}`);
+      }
+    } catch {
+      setEvoWebhookResult("Failed to set up webhook");
+    } finally {
+      setEvoLoading(false);
+    }
+  }
+
+  async function handleSendEvoTest() {
+    if (!evoTestPhone.trim()) return;
+    setEvoTestingMsg(true);
+    setEvoTestResult(null);
+    try {
+      const res = await fetch("/api/whatsapp/evolution", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "test-message",
+          phoneNumber: evoTestPhone.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setEvoTestResult({
+          ok: true,
+          text: `WhatsApp message delivered successfully! (Message ID: ${data.messageId || "sent"})`,
+        });
+      } else {
+        setEvoTestResult({
+          ok: false,
+          text: data.error || "Failed to send WhatsApp message",
+        });
+      }
+    } catch {
+      setEvoTestResult({ ok: false, text: "Network error sending test message" });
+    } finally {
+      setEvoTestingMsg(false);
+    }
+  }
+
   useEffect(() => {
+    fetchEvoStatus();
     fetch("/api/settings")
       .then((r) => r.json())
       .then((data) => {
@@ -60,6 +206,15 @@ export function SettingsView({
       })
       .catch(() => setMessage("Failed to load portal settings."));
   }, []);
+
+  // Poll Evolution API status every 4s while QR is active or connecting
+  useEffect(() => {
+    if (!evoQr && evoStatus?.state !== "connecting") return;
+    const timer = setInterval(() => {
+      fetchEvoStatus();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [evoQr, evoStatus?.state]);
 
   async function handleSendTestEmail(provider?: "gmail" | "titan") {
     setTestingEmail(true);
@@ -493,24 +648,344 @@ export function SettingsView({
               />
             </div>
 
-            {/* WhatsApp Alert Recipients */}
-            <div className="pt-4 border-t border-slate-200 space-y-2">
-              <label className="block text-xs font-bold text-slate-700">
-                WhatsApp PO Alert Numbers (Baileys Bridge)
+            {/* Evolution API & WhatsApp Device Linking */}
+            <div className="pt-4 border-t border-slate-200 space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-emerald-600" />
+                  Evolution API — WhatsApp Device Connection
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
+                    evoStatus?.connected
+                      ? "bg-emerald-100 text-emerald-800"
+                      : evoStatus?.state === "connecting"
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      evoStatus?.connected
+                        ? "bg-emerald-500 animate-pulse"
+                        : evoStatus?.state === "connecting"
+                        ? "bg-amber-500 animate-ping"
+                        : "bg-slate-400"
+                    }`}
+                  />
+                  {evoStatus?.connected
+                    ? `Connected: ${evoStatus.profileName || ""} (${evoStatus.ownerPhone || "Active"})`
+                    : evoStatus?.state === "connecting"
+                    ? "Connecting to WhatsApp..."
+                    : "Disconnected"}
+                </span>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={settings.evolution_enabled ?? true}
+                  onChange={(e) =>
+                    setSettings({ ...settings, evolution_enabled: e.target.checked })
+                  }
+                />
+                Enable Evolution API for WhatsApp alerts, PO matching &amp; auto-replies
               </label>
-              <input
-                type="text"
-                value={settings.whatsapp_notify_numbers || "0775220563"}
-                onChange={(e) =>
-                  setSettings({ ...settings, whatsapp_notify_numbers: e.target.value })
-                }
-                placeholder="0775220563, 94711770186"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
-              />
-              <p className="text-[11px] text-slate-500">
-                Comma-separated numbers that receive instant WhatsApp messages (with PO number,
-                requested date/time, and dashboard link) whenever a new PO email arrives.
-              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1">
+                    <Globe className="w-3.5 h-3.5 text-slate-400" />
+                    Evolution API URL
+                  </label>
+                  <input
+                    type="url"
+                    value={settings.evolution_api_url ?? ""}
+                    onChange={(e) =>
+                      setSettings({ ...settings, evolution_api_url: e.target.value })
+                    }
+                    placeholder="https://evolution.chithilatransport.lk or http://localhost:8080"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1">
+                    <Server className="w-3.5 h-3.5 text-slate-400" />
+                    Instance Name
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.evolution_instance_name ?? "chithila-portal"}
+                    onChange={(e) =>
+                      setSettings({ ...settings, evolution_instance_name: e.target.value })
+                    }
+                    placeholder="chithila-portal"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1">
+                  <Key className="w-3.5 h-3.5 text-slate-400" />
+                  Evolution Global API Key (AUTHENTICATION_API_KEY)
+                </label>
+                <input
+                  type="password"
+                  value={settings.evolution_api_key ?? ""}
+                  onChange={(e) =>
+                    setSettings({ ...settings, evolution_api_key: e.target.value })
+                  }
+                  placeholder="Paste your Evolution API Key here"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                />
+              </div>
+
+              {/* Interactive WhatsApp Connection / QR Code Box */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <QrCode className="w-4 h-4 text-emerald-600" />
+                    Device Connection: {settings.evolution_instance_name || "chithila-portal"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fetchEvoStatus()}
+                      disabled={evoLoading}
+                      className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg flex items-center gap-1 shadow-sm cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${evoLoading ? "animate-spin" : ""}`} />
+                      Refresh
+                    </button>
+                    {evoStatus?.connected ? (
+                      <button
+                        type="button"
+                        onClick={handleDisconnectEvo}
+                        disabled={evoLoading}
+                        className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold rounded-lg flex items-center gap-1 shadow-sm cursor-pointer"
+                      >
+                        <Unlink className="w-3 h-3" />
+                        Disconnect
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleConnectEvo()}
+                        disabled={evoLoading}
+                        className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 shadow-sm cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        {evoLoading ? "Loading..." : "Connect / Scan QR"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {evoStatus?.connected ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-3">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <div className="text-xs text-emerald-900">
+                      <p className="font-bold">
+                        WhatsApp Active ({evoStatus.profileName || "Connected"} - {evoStatus.ownerPhone || "Linked"})
+                      </p>
+                      <p className="text-emerald-700 mt-0.5">
+                        Your WhatsApp is live. Instant PO alerts and incoming Dad/Driver queries will be processed automatically!
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setEvoPairingMode("qr")}
+                        className={`text-xs font-bold px-3 py-1 rounded-lg cursor-pointer ${
+                          evoPairingMode === "qr"
+                            ? "bg-slate-900 text-white"
+                            : "text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        Scan QR Code
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEvoPairingMode("code")}
+                        className={`text-xs font-bold px-3 py-1 rounded-lg cursor-pointer ${
+                          evoPairingMode === "code"
+                            ? "bg-slate-900 text-white"
+                            : "text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        Pair with Phone Number (8-Digit Code)
+                      </button>
+                    </div>
+
+                    {evoPairingMode === "qr" && (
+                      <div className="text-center space-y-2">
+                        {evoQr ? (
+                          <div className="bg-white p-3 rounded-xl border border-slate-200 w-fit mx-auto shadow-sm">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={evoQr}
+                              alt="Evolution WhatsApp QR Code"
+                              className="w-52 h-52 mx-auto"
+                            />
+                            <p className="text-[11px] font-bold text-slate-700 mt-2">
+                              Scan with WhatsApp on your phone
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              Settings &gt; Linked Devices &gt; Link a Device
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="p-4 bg-white rounded-xl border border-slate-200 text-slate-600 text-xs">
+                            <p>Click &ldquo;Connect / Scan QR&rdquo; to generate a live QR code for Evolution API.</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {evoPairingMode === "code" && (
+                      <div className="space-y-2 bg-white p-3 rounded-xl border border-slate-200">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Enter Phone Number to Pair Without Camera
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={evoPairingPhone}
+                            onChange={(e) => setEvoPairingPhone(e.target.value)}
+                            placeholder="0775220563 or 94775220563"
+                            className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleConnectEvo(evoPairingPhone.trim())}
+                            disabled={evoLoading || !evoPairingPhone.trim()}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+                          >
+                            Get Code
+                          </button>
+                        </div>
+                        {evoPairingCode && (
+                          <div className="p-3 bg-slate-900 text-white rounded-xl text-center mt-2 space-y-1">
+                            <p className="text-xs text-slate-400">Enter this code on your phone:</p>
+                            <p className="text-xl font-mono font-extrabold tracking-widest text-emerald-400">
+                              {evoPairingCode}
+                            </p>
+                            <p className="text-[10px] text-slate-400">
+                              Open WhatsApp &gt; Linked Devices &gt; Link with phone number instead
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Auto Webhook Setup & Test WhatsApp Message */}
+                <div className="pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <button
+                      type="button"
+                      onClick={handleSetupWebhook}
+                      disabled={evoLoading}
+                      className="w-full py-2 px-3 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl font-bold text-slate-700 flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-blue-600" />
+                      Auto-Configure Webhook URL
+                    </button>
+                    {evoWebhookResult && (
+                      <p className="text-[10px] mt-1 text-slate-600 truncate font-mono">
+                        {evoWebhookResult}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={evoTestPhone}
+                        onChange={(e) => setEvoTestPhone(e.target.value)}
+                        placeholder="0775220563"
+                        className="flex-1 px-2.5 py-1.5 bg-white rounded-xl border border-slate-300 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSendEvoTest}
+                        disabled={evoTestingMsg || !evoTestPhone.trim()}
+                        className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-bold rounded-xl text-xs flex items-center gap-1 cursor-pointer"
+                      >
+                        <Send className="w-3 h-3" />
+                        {evoTestingMsg ? "Sending..." : "Test Msg"}
+                      </button>
+                    </div>
+                    {evoTestResult && (
+                      <p
+                        className={`text-[10px] mt-1 font-semibold ${
+                          evoTestResult.ok ? "text-emerald-700" : "text-rose-600"
+                        }`}
+                      >
+                        {evoTestResult.text}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* WhatsApp PO Alert Numbers */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  WhatsApp PO Alert Numbers (Notified Instantly on New POs)
+                </label>
+                <input
+                  type="text"
+                  value={settings.whatsapp_notify_numbers || "0775220563"}
+                  onChange={(e) =>
+                    setSettings({ ...settings, whatsapp_notify_numbers: e.target.value })
+                  }
+                  placeholder="0775220563, 94711770186"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Comma-separated numbers that receive instant WhatsApp messages (with PO number,
+                  requested date/time, and dashboard link) whenever a new PO email arrives.
+                </p>
+              </div>
+
+              {/* Automatic Weekly Email Backup Settings */}
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={settings.weekly_backup_enabled ?? true}
+                    onChange={(e) =>
+                      setSettings({ ...settings, weekly_backup_enabled: e.target.checked })
+                    }
+                  />
+                  Automatic Weekly Email Backup (Excel Ref Book CSV + Full Database JSON)
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Backup Delivery Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={settings.weekly_backup_email ?? settings.company_email ?? ""}
+                      onChange={(e) =>
+                        setSettings({ ...settings, weekly_backup_email: e.target.value })
+                      }
+                      placeholder="chithilatransport@gmail.com"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="flex items-center text-[11px] text-slate-500 pt-3 sm:pt-0">
+                    Emails your Ref Book CSV and complete system snapshot every Sunday night at 23:00 so your data is always safe.
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Invoice Generator Settings */}

@@ -1,6 +1,7 @@
 "use client";
 
-import { Bot, CheckCircle2, FileText, MessageSquare, QrCode, RefreshCw, Sparkles, Upload } from "lucide-react";
+import { Bot, CheckCircle2, FileText, MessageSquare, QrCode, RefreshCw, Smartphone, Sparkles, Upload } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { PORequestRecord } from "@/lib/types";
 import { getDocTypeLabel } from "@/lib/types";
@@ -16,9 +17,13 @@ export function WhatsAppAIModal({
   const [loading, setLoading] = useState(false);
   const [bridgeStatus, setBridgeStatus] = useState<{
     configured?: boolean;
+    provider?: string;
     status?: string;
     qrDataUrl?: string | null;
+    pairingCode?: string | null;
     phoneNumber?: string | null;
+    profileName?: string | null;
+    instanceName?: string;
     error?: string | null;
     message?: string;
   } | null>(null);
@@ -49,9 +54,19 @@ export function WhatsAppAIModal({
   async function handleResetQr() {
     setResettingQr(true);
     try {
-      await fetch("/api/whatsapp/bridge", { method: "POST" });
-      await new Promise((r) => setTimeout(r, 1500));
-      await refreshBridgeStatus();
+      const res = await fetch("/api/whatsapp/bridge", { method: "POST" });
+      const data = await res.json();
+      if (data?.qrDataUrl || data?.pairingCode) {
+        setBridgeStatus((prev) => ({
+          ...prev,
+          status: "connecting",
+          qrDataUrl: data.qrDataUrl,
+          pairingCode: data.pairingCode,
+          message: data.message,
+        }));
+      } else {
+        await refreshBridgeStatus();
+      }
     } finally {
       setResettingQr(false);
     }
@@ -293,8 +308,12 @@ export function WhatsAppAIModal({
         <div className="bg-slate-900 text-slate-100 rounded-2xl p-5 space-y-3 text-xs">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-emerald-400" />
-              WhatsApp QR Bridge (Baileys)
+              {bridgeStatus?.provider === "evolution" ? (
+                <Smartphone className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <QrCode className="w-4 h-4 text-emerald-400" />
+              )}
+              WhatsApp Connection {bridgeStatus?.provider === "evolution" ? "(Evolution API)" : "(Baileys)"}
             </h3>
             <div className="flex items-center gap-2">
               <button
@@ -303,7 +322,7 @@ export function WhatsAppAIModal({
                 disabled={resettingQr}
                 className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-semibold cursor-pointer"
               >
-                {resettingQr ? "Resetting..." : "New QR"}
+                {resettingQr ? "Generating..." : "Scan QR"}
               </button>
               <button
                 type="button"
@@ -317,9 +336,17 @@ export function WhatsAppAIModal({
           </div>
 
           {bridgeStatus?.status === "connected" ? (
-            <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-700 text-emerald-200 font-semibold">
-              Connected to WhatsApp ({bridgeStatus.phoneNumber}) — Dad&apos;s &amp; drivers&apos;
-              PDFs auto-match and attach to open POs!
+            <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-700 text-emerald-200 font-semibold space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span>
+                  Connected to WhatsApp ({bridgeStatus.profileName ? `${bridgeStatus.profileName} • ` : ""}
+                  {bridgeStatus.phoneNumber || bridgeStatus.instanceName || "Active"})
+                </span>
+              </div>
+              <p className="text-[11px] text-emerald-300 font-normal">
+                Dad&apos;s &amp; drivers&apos; PDFs and queries auto-match and attach to open POs!
+              </p>
             </div>
           ) : bridgeStatus?.qrDataUrl ? (
             <div className="bg-white p-3 rounded-xl w-fit mx-auto text-center">
@@ -330,14 +357,19 @@ export function WhatsAppAIModal({
                 className="w-52 h-52 mx-auto"
               />
               <p className="text-[11px] font-semibold text-slate-700 mt-1">
-                Scan in WhatsApp → Linked Devices
+                Scan in WhatsApp &rarr; Linked Devices
               </p>
+              {bridgeStatus.pairingCode && (
+                <p className="text-xs font-mono font-bold text-emerald-700 mt-1">
+                  Pairing Code: {bridgeStatus.pairingCode}
+                </p>
+              )}
             </div>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 bg-slate-800/80 p-3 rounded-xl">
               <p className="text-slate-300 leading-relaxed">
                 Status: <strong className="text-white">{bridgeStatus?.status || "loading"}</strong>{" "}
-                — {bridgeStatus?.message || "Waiting for WhatsApp QR code..."}
+                — {bridgeStatus?.message || "Click 'Scan QR' to connect your WhatsApp."}
               </p>
               {bridgeStatus?.error && (
                 <p className="text-rose-300 text-[11px]">{bridgeStatus.error}</p>
@@ -347,15 +379,18 @@ export function WhatsAppAIModal({
 
           <div className="bg-slate-800 rounded-xl p-3 font-mono text-[11px] space-y-1.5">
             <div>
-              <span className="text-emerald-400">Meta Webhook:</span>{" "}
-              https://chithilatransport.lk/api/webhooks/whatsapp
+              <span className="text-emerald-400">Evolution Webhook:</span>{" "}
+              https://chithilatransport.lk/api/whatsapp/webhook
             </div>
             <div>
               <span className="text-sky-400">Bridge Ingest:</span>{" "}
               POST https://chithilatransport.lk/api/whatsapp/ingest
             </div>
-            <div className="text-slate-400">
-              Header: x-bridge-secret: &lt;WHATSAPP_BRIDGE_SECRET&gt;
+            <div className="text-slate-400 flex items-center justify-between">
+              <span>Settings &gt; Evolution API to update keys</span>
+              <Link href="/settings" className="text-emerald-400 hover:underline">
+                Open Settings &rarr;
+              </Link>
             </div>
           </div>
         </div>
