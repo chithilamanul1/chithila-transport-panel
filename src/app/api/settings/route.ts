@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionUser } from "@/lib/auth";
+import type { CompanySettings } from "@/lib/types";
 import {
   getCompanySettings,
   getLatestGmailToken,
@@ -15,29 +16,29 @@ import { isSupabaseConfigured } from "@/lib/supabase";
 import { isTitanMailConfigured } from "@/lib/titan";
 
 const settingsSchema = z.object({
-  company_name: z.string().min(2).max(120).optional(),
-  signatory_name: z.string().min(2).max(120).optional(),
-  signatory_title: z.string().max(120).optional(),
-  phone_primary: z.string().max(40).optional(),
-  phone_secondary: z.string().max(40).optional(),
-  company_email: z.string().max(120).optional(),
-  titan_email: z.string().max(120).optional(),
-  website_url: z.string().max(160).optional(),
-  office_address: z.string().max(240).optional(),
-  logo_url: z.string().max(400).optional(),
-  accent_color: z.string().max(20).optional(),
-  include_doc_list_in_email: z.boolean().optional(),
-  ai_enabled: z.boolean().optional(),
-  openrouter_model: z.string().max(120).optional(),
-  whatsapp_notify_numbers: z.string().max(240).optional(),
-  invoice_cheque_payee: z.string().max(160).optional(),
-  next_transport_ref_seq: z.number().int().min(1).max(999999).optional(),
-  evolution_api_url: z.string().max(300).optional(),
-  evolution_api_key: z.string().max(300).optional(),
-  evolution_instance_name: z.string().max(100).optional(),
-  evolution_enabled: z.boolean().optional(),
-  weekly_backup_enabled: z.boolean().optional(),
-  weekly_backup_email: z.string().max(160).optional(),
+  company_name: z.string().max(120).optional().nullable(),
+  signatory_name: z.string().max(120).optional().nullable(),
+  signatory_title: z.string().max(120).optional().nullable(),
+  phone_primary: z.string().max(120).optional().nullable(),
+  phone_secondary: z.string().max(120).optional().nullable(),
+  company_email: z.string().max(120).optional().nullable(),
+  titan_email: z.string().max(120).optional().nullable(),
+  website_url: z.string().max(200).optional().nullable(),
+  office_address: z.string().max(300).optional().nullable(),
+  logo_url: z.string().max(500).optional().nullable(),
+  accent_color: z.string().max(30).optional().nullable(),
+  include_doc_list_in_email: z.boolean().optional().nullable(),
+  ai_enabled: z.boolean().optional().nullable(),
+  openrouter_model: z.string().max(120).optional().nullable(),
+  whatsapp_notify_numbers: z.string().max(300).optional().nullable(),
+  invoice_cheque_payee: z.string().max(160).optional().nullable(),
+  next_transport_ref_seq: z.coerce.number().int().min(1).max(999999).optional().nullable(),
+  evolution_api_url: z.string().max(500).optional().nullable(),
+  evolution_api_key: z.string().max(500).optional().nullable(),
+  evolution_instance_name: z.string().max(150).optional().nullable(),
+  evolution_enabled: z.boolean().optional().nullable(),
+  weekly_backup_enabled: z.boolean().optional().nullable(),
+  weekly_backup_email: z.string().max(160).optional().nullable(),
 });
 
 export async function GET() {
@@ -101,7 +102,17 @@ export async function PUT(request: Request) {
       );
     }
 
-    const updated = await updateCompanySettings(parsed.data);
+    const sanitizedData: Partial<Omit<CompanySettings, "id" | "updated_at">> = {};
+    for (const [key, value] of Object.entries(parsed.data)) {
+      if (value !== null && value !== undefined) {
+        (sanitizedData as Record<string, unknown>)[key] = value;
+      }
+    }
+    if (sanitizedData.weekly_backup_email === "admin") {
+      sanitizedData.weekly_backup_email = "";
+    }
+
+    const updated = await updateCompanySettings(sanitizedData);
     return NextResponse.json({ ok: true, settings: updated });
   } catch (err) {
     return NextResponse.json(

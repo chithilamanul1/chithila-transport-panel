@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Globe,
   Key,
@@ -53,6 +55,9 @@ export function SettingsView({
   const [message, setMessage] = useState<string | null>(null);
 
   // Evolution API state
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [evoSaveMsg, setEvoSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [bottomSaveMsg, setBottomSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [evoStatus, setEvoStatus] = useState<{
     configured: boolean;
     enabled: boolean;
@@ -74,9 +79,57 @@ export function SettingsView({
   const [evoTestResult, setEvoTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [evoWebhookResult, setEvoWebhookResult] = useState<string | null>(null);
 
+  async function persistSettings(customSettings?: CompanySettings) {
+    const toSave = customSettings || settings;
+    if (!toSave) return { ok: false, error: "No settings to save" };
+    // Prevent browser password manager from persisting "admin" into backup email
+    const cleaned = {
+      ...toSave,
+      weekly_backup_email: toSave.weekly_backup_email === "admin" ? "" : (toSave.weekly_backup_email || ""),
+    };
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cleaned),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        if (data.settings?.weekly_backup_email === "admin") {
+          data.settings.weekly_backup_email = "";
+        }
+        setSettings(data.settings);
+        return { ok: true, settings: data.settings };
+      }
+      return { ok: false, error: data.error || "Failed to save settings" };
+    } catch {
+      return { ok: false, error: "Network error saving settings" };
+    }
+  }
+
+  async function handleSaveEvolutionSettings() {
+    if (!settings) return;
+    setSaving(true);
+    setEvoSaveMsg(null);
+    const res = await persistSettings();
+    setSaving(false);
+    if (res.ok) {
+      setEvoSaveMsg({ ok: true, text: "Evolution API settings saved!" });
+      fetchEvoStatus();
+      setTimeout(() => setEvoSaveMsg(null), 5000);
+    } else {
+      setEvoSaveMsg({ ok: false, text: res.error || "Failed to save Evolution settings" });
+    }
+  }
+
   async function fetchEvoStatus() {
     try {
-      const res = await fetch("/api/whatsapp/evolution");
+      const queryParams = new URLSearchParams();
+      if (settings?.evolution_api_url) queryParams.set("apiUrl", settings.evolution_api_url);
+      if (settings?.evolution_api_key) queryParams.set("apiKey", settings.evolution_api_key);
+      if (settings?.evolution_instance_name) queryParams.set("instance", settings.evolution_instance_name);
+
+      const res = await fetch(`/api/whatsapp/evolution?${queryParams.toString()}`);
       if (res.ok) {
         const data = await res.json();
         setEvoStatus(data);
@@ -90,12 +143,19 @@ export function SettingsView({
     setEvoLoading(true);
     setEvoTestResult(null);
     try {
+      // 1. Ensure latest settings are saved before connecting
+      await persistSettings();
+
       const res = await fetch("/api/whatsapp/evolution", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: phone ? "pairing-code" : "connect",
           phoneNumber: phone,
+          apiUrl: settings?.evolution_api_url,
+          apiKey: settings?.evolution_api_key,
+          instanceName: settings?.evolution_instance_name,
+          evolutionEnabled: settings?.evolution_enabled,
         }),
       });
       const data = await res.json();
@@ -125,7 +185,12 @@ export function SettingsView({
       await fetch("/api/whatsapp/evolution", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "disconnect" }),
+        body: JSON.stringify({
+          action: "disconnect",
+          apiUrl: settings?.evolution_api_url,
+          apiKey: settings?.evolution_api_key,
+          instanceName: settings?.evolution_instance_name,
+        }),
       });
       setEvoQr(null);
       setEvoPairingCode(null);
@@ -139,10 +204,18 @@ export function SettingsView({
     setEvoLoading(true);
     setEvoWebhookResult(null);
     try {
+      // Ensure settings saved first
+      await persistSettings();
+
       const res = await fetch("/api/whatsapp/evolution", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "setup-webhook" }),
+        body: JSON.stringify({
+          action: "setup-webhook",
+          apiUrl: settings?.evolution_api_url,
+          apiKey: settings?.evolution_api_key,
+          instanceName: settings?.evolution_instance_name,
+        }),
       });
       const data = await res.json();
       if (data.ok) {
@@ -168,6 +241,9 @@ export function SettingsView({
         body: JSON.stringify({
           action: "test-message",
           phoneNumber: evoTestPhone.trim(),
+          apiUrl: settings?.evolution_api_url,
+          apiKey: settings?.evolution_api_key,
+          instanceName: settings?.evolution_instance_name,
         }),
       });
       const data = await res.json();
@@ -179,11 +255,14 @@ export function SettingsView({
       } else {
         setEvoTestResult({
           ok: false,
-          text: data.error || "Failed to send WhatsApp message",
+          text: data.error || "Failed to deliver WhatsApp test message",
         });
       }
     } catch {
-      setEvoTestResult({ ok: false, text: "Network error sending test message" });
+      setEvoTestResult({
+        ok: false,
+        text: "Network error sending test message",
+      });
     } finally {
       setEvoTestingMsg(false);
     }
@@ -194,6 +273,9 @@ export function SettingsView({
     fetch("/api/settings")
       .then((r) => r.json())
       .then((data) => {
+        if (data.settings?.weekly_backup_email === "admin") {
+          data.settings.weekly_backup_email = "";
+        }
         setSettings(data.settings);
         setIntegrations(data.integrations || {});
         setSubmissionLogs(data.submissionLogs || []);
@@ -279,23 +361,16 @@ export function SettingsView({
     if (!settings) return;
     setSaving(true);
     setMessage(null);
-    try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(settings),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setSettings(data.settings);
-        setMessage("Settings and Email Signature saved!");
-      } else {
-        setMessage(data.error || "Failed to save settings");
-      }
-    } catch {
-      setMessage("Network error while saving settings.");
-    } finally {
-      setSaving(false);
+    setBottomSaveMsg(null);
+    const res = await persistSettings();
+    setSaving(false);
+    if (res.ok) {
+      setMessage("Settings and Email Signature saved successfully!");
+      setBottomSaveMsg({ ok: true, text: "Settings and Email Signature saved successfully!" });
+      setTimeout(() => setBottomSaveMsg(null), 5000);
+    } else {
+      setMessage(res.error || "Failed to save settings");
+      setBottomSaveMsg({ ok: false, text: res.error || "Failed to save settings" });
     }
   }
 
@@ -699,12 +774,14 @@ export function SettingsView({
                     Evolution API URL
                   </label>
                   <input
-                    type="url"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={settings.evolution_api_url ?? ""}
                     onChange={(e) =>
                       setSettings({ ...settings, evolution_api_url: e.target.value })
                     }
-                    placeholder="https://evolution.chithilatransport.lk or http://localhost:8080"
+                    placeholder="https://evo.chithilatransport.lk or http://localhost:8080"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
                   />
                 </div>
@@ -715,6 +792,8 @@ export function SettingsView({
                   </label>
                   <input
                     type="text"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={settings.evolution_instance_name ?? "chithila-portal"}
                     onChange={(e) =>
                       setSettings({ ...settings, evolution_instance_name: e.target.value })
@@ -726,12 +805,26 @@ export function SettingsView({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1">
-                  <Key className="w-3.5 h-3.5 text-slate-400" />
-                  Evolution Global API Key (AUTHENTICATION_API_KEY)
+                <label className="block text-xs font-semibold text-slate-600 mb-1 flex items-center justify-between">
+                  <span className="flex items-center gap-1">
+                    <Key className="w-3.5 h-3.5 text-slate-400" />
+                    Evolution Global API Key (AUTHENTICATION_API_KEY)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey(!showApiKey)}
+                    className="text-[11px] text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer font-medium"
+                  >
+                    {showApiKey ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    {showApiKey ? "Hide Key" : "Show Key"}
+                  </button>
                 </label>
                 <input
-                  type="password"
+                  type={showApiKey ? "text" : "password"}
+                  autoComplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  spellCheck={false}
                   value={settings.evolution_api_key ?? ""}
                   onChange={(e) =>
                     setSettings({ ...settings, evolution_api_key: e.target.value })
@@ -739,6 +832,31 @@ export function SettingsView({
                   placeholder="Paste your Evolution API Key here"
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono"
                 />
+              </div>
+
+              {/* Direct Save Evolution Settings action bar */}
+              <div className="flex items-center justify-between flex-wrap gap-2 pt-1 pb-1">
+                <button
+                  type="button"
+                  onClick={handleSaveEvolutionSettings}
+                  disabled={saving}
+                  className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5 text-emerald-400" />
+                  {saving ? "Saving..." : "Save Evolution Settings"}
+                </button>
+                {evoSaveMsg && (
+                  <span
+                    className={`text-xs font-semibold px-2.5 py-1 rounded-md ${
+                      evoSaveMsg.ok
+                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                        : "bg-rose-50 text-rose-700 border border-rose-200"
+                    }`}
+                  >
+                    {evoSaveMsg.ok ? "✓ " : "✕ "}
+                    {evoSaveMsg.text}
+                  </span>
+                )}
               </div>
 
               {/* Interactive WhatsApp Connection / QR Code Box */}
@@ -972,8 +1090,12 @@ export function SettingsView({
                       Backup Delivery Email Address
                     </label>
                     <input
-                      type="email"
-                      value={settings.weekly_backup_email ?? settings.company_email ?? ""}
+                      type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      spellCheck={false}
+                      value={settings.weekly_backup_email === "admin" ? "" : (settings.weekly_backup_email ?? "")}
                       onChange={(e) =>
                         setSettings({ ...settings, weekly_backup_email: e.target.value })
                       }
@@ -1025,6 +1147,19 @@ export function SettingsView({
                 </p>
               </div>
             </div>
+
+            {bottomSaveMsg && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold ${
+                  bottomSaveMsg.ok
+                    ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                    : "bg-rose-50 text-rose-800 border border-rose-200"
+                }`}
+              >
+                {bottomSaveMsg.ok ? "✓ " : "✕ "}
+                {bottomSaveMsg.text}
+              </div>
+            )}
 
             <button
               type="submit"

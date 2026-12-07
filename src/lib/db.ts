@@ -1862,7 +1862,7 @@ export async function getCompanySettings(): Promise<CompanySettings> {
   const pg = getPgPool();
   if (pg) {
     const res = await pg.query("SELECT * FROM company_settings WHERE id='default' LIMIT 1");
-    if (res.rows[0]) return res.rows[0] as CompanySettings;
+    if (res.rows[0]) return { ...DEFAULT_SETTINGS, ...res.rows[0] } as CompanySettings;
   }
 
   const supabase = getSupabaseAdmin();
@@ -1872,11 +1872,11 @@ export async function getCompanySettings(): Promise<CompanySettings> {
       .select("*")
       .eq("id", "default")
       .maybeSingle();
-    if (data) return data as CompanySettings;
+    if (data) return { ...DEFAULT_SETTINGS, ...data } as CompanySettings;
   }
 
   const store = await readLocalStore();
-  return store.company_settings;
+  return { ...DEFAULT_SETTINGS, ...store.company_settings };
 }
 
 export async function updateCompanySettings(
@@ -1896,6 +1896,22 @@ export async function updateCompanySettings(
 
   const pg = getPgPool();
   if (pg) {
+    // Ensure all columns exist before upserting (self-healing migration)
+    await pg.query(`
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT DEFAULT '0775220563';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS invoice_cheque_payee TEXT DEFAULT 'V.H.L. Gunasekara';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS next_transport_ref_seq INTEGER DEFAULT 19;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS book_001_018_imported BOOLEAN DEFAULT FALSE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_url TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_key TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_instance_name TEXT DEFAULT 'chithila';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_enabled BOOLEAN DEFAULT FALSE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_enabled BOOLEAN DEFAULT TRUE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_email TEXT DEFAULT '';
+    `).catch((err) => {
+      console.warn("Self-healing ALTER TABLE company_settings warning:", err instanceof Error ? err.message : err);
+    });
+
     const res = await pg.query(
       `INSERT INTO company_settings (id, company_name, signatory_name, signatory_title, phone_primary, phone_secondary,
         company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
@@ -1949,7 +1965,7 @@ export async function updateCompanySettings(
         merged.updated_at,
       ]
     );
-    return res.rows[0] as CompanySettings;
+    return (res.rows[0] ? { ...DEFAULT_SETTINGS, ...res.rows[0] } : merged) as CompanySettings;
   }
 
   const supabase = getSupabaseAdmin();
@@ -1960,7 +1976,7 @@ export async function updateCompanySettings(
       .select("*")
       .single();
     if (error) throw new Error(error.message);
-    return data as CompanySettings;
+    return (data ? { ...DEFAULT_SETTINGS, ...data } : merged) as CompanySettings;
   }
 
   return mutateLocalStore((store) => {

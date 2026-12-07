@@ -28,21 +28,36 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
     return migrationPromise;
   }
   migrationPromise = (async () => {
-  try {
-    await pgPool.query(`
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_number TEXT;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_amount NUMERIC(12,2);
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'UNBILLED';
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS transport_ref_no TEXT;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_data JSONB;
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563';
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara';
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS next_transport_ref_seq INTEGER NOT NULL DEFAULT 19;
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS book_001_018_imported BOOLEAN NOT NULL DEFAULT FALSE;
-      UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19;
+    const statements = [
+      // Company settings columns (critical for settings persistence)
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS whatsapp_notify_numbers TEXT NOT NULL DEFAULT '0775220563'`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS invoice_cheque_payee TEXT NOT NULL DEFAULT 'V.H.L. Gunasekara'`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS next_transport_ref_seq INTEGER NOT NULL DEFAULT 19`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS book_001_018_imported BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_url TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_key TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_instance_name TEXT DEFAULT 'chithila'`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_enabled BOOLEAN DEFAULT FALSE`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_enabled BOOLEAN DEFAULT TRUE`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_email TEXT DEFAULT ''`,
+      `UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19`,
 
-      CREATE TABLE IF NOT EXISTS trip_hires (
+      // PO requests columns
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_number TEXT`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_amount NUMERIC(12,2)`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'UNBILLED'`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS transport_ref_no TEXT`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS invoice_data JSONB`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS received_amount NUMERIC(12,2) DEFAULT NULL`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS deduction_notes TEXT DEFAULT NULL`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_slip_no TEXT DEFAULT NULL`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL`,
+      `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL`,
+
+      // Trip hires table and columns
+      `CREATE TABLE IF NOT EXISTS trip_hires (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         transport_ref_no TEXT NOT NULL,
         cusdec_no TEXT NOT NULL DEFAULT '',
@@ -67,74 +82,39 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         deduction NUMERIC(12,2),
         notes TEXT,
         staged_docs JSONB NOT NULL DEFAULT '[]'::jsonb,
-        matched_po_id UUID REFERENCES po_requests(id) ON DELETE SET NULL,
+        matched_po_id UUID,
         matched_po_number TEXT,
         auto_invoice_doc_id TEXT,
         status TEXT NOT NULL DEFAULT 'WAITING_FOR_PO',
         created_by TEXT NOT NULL DEFAULT 'Admin',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
+      )`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS driver_name TEXT DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS driver_id TEXT DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS waiting_charge NUMERIC(12,2) DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'UNBILLED'`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS payment_slip_no TEXT DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS received_amount NUMERIC(12,2) DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS deduction_notes TEXT DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL`,
+      `ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL`,
 
-      ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_mail_provider_check;
-      ALTER TABLE po_requests ADD CONSTRAINT po_requests_mail_provider_check
-        CHECK (mail_provider IN ('gmail', 'titan', 'demo', 'manual'));
-
-      ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_payment_status_check;
-      ALTER TABLE po_requests ADD CONSTRAINT po_requests_payment_status_check
-        CHECK (payment_status IN ('UNBILLED', 'INVOICED', 'PAID'));
-
-      ALTER TABLE po_documents DROP CONSTRAINT IF EXISTS po_documents_doc_type_check;
-      ALTER TABLE po_documents ADD CONSTRAINT po_documents_doc_type_check
-        CHECK (doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'INVOICE', 'TIME_SHEET', 'OTHER'));
-
-      ALTER TABLE driver_daily_uploads DROP CONSTRAINT IF EXISTS driver_daily_uploads_doc_type_check;
-      ALTER TABLE driver_daily_uploads ADD CONSTRAINT driver_daily_uploads_doc_type_check
-        CHECK (doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'INVOICE', 'TIME_SHEET', 'OTHER'));
-
-      CREATE TABLE IF NOT EXISTS stored_files (
+      // Stored files table
+      `CREATE TABLE IF NOT EXISTS stored_files (
         storage_path TEXT PRIMARY KEY,
         content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
         data BYTEA NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
+      )`,
 
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS received_amount NUMERIC(12,2) DEFAULT NULL;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS deduction_notes TEXT DEFAULT NULL;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_slip_no TEXT DEFAULT NULL;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL;
-      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL;
-
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS driver_name TEXT DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS driver_id TEXT DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS waiting_charge NUMERIC(12,2) DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'UNBILLED';
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS payment_slip_no TEXT DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS received_amount NUMERIC(12,2) DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS deduction_notes TEXT DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL;
-      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL;
-
-      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_started_at TIMESTAMPTZ DEFAULT NULL;
-      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_finished_at TIMESTAMPTZ DEFAULT NULL;
-      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL;
-      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL;
-      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL;
-
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_url TEXT DEFAULT '';
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_key TEXT DEFAULT '';
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_instance_name TEXT DEFAULT '';
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_enabled BOOLEAN DEFAULT FALSE;
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_enabled BOOLEAN DEFAULT TRUE;
-      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_email TEXT DEFAULT '';
-
-      CREATE TABLE IF NOT EXISTS client_profiles (
+      // Client profiles table
+      `CREATE TABLE IF NOT EXISTS client_profiles (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         bill_to TEXT NOT NULL,
@@ -146,9 +126,10 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         vat_reg_no TEXT,
         is_default BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
+      )`,
 
-      CREATE TABLE IF NOT EXISTS driver_batta_logs (
+      // Driver batta logs table
+      `CREATE TABLE IF NOT EXISTS driver_batta_logs (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         driver_id TEXT,
         driver_name TEXT NOT NULL,
@@ -160,11 +141,32 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         advance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
         notes TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
-  } catch (err) {
-    console.warn("PostgreSQL constraint migration skipped/warning:", err);
-  }
+      )`,
+
+      // Constraints and checks (run with graceful catch)
+      `ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_mail_provider_check`,
+      `ALTER TABLE po_requests ADD CONSTRAINT po_requests_mail_provider_check CHECK (mail_provider IN ('gmail', 'titan', 'demo', 'manual'))`,
+      `ALTER TABLE po_requests DROP CONSTRAINT IF EXISTS po_requests_payment_status_check`,
+      `ALTER TABLE po_requests ADD CONSTRAINT po_requests_payment_status_check CHECK (payment_status IN ('UNBILLED', 'INVOICED', 'PAID'))`,
+      `ALTER TABLE po_documents DROP CONSTRAINT IF EXISTS po_documents_doc_type_check`,
+      `ALTER TABLE po_documents ADD CONSTRAINT po_documents_doc_type_check CHECK (doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'INVOICE', 'TIME_SHEET', 'OTHER'))`,
+      `ALTER TABLE driver_daily_uploads DROP CONSTRAINT IF EXISTS driver_daily_uploads_doc_type_check`,
+      `ALTER TABLE driver_daily_uploads ADD CONSTRAINT driver_daily_uploads_doc_type_check CHECK (doc_type IN ('GATE_PASS', 'BOI_PASS', 'HIGHWAY_PASS', 'CUSDEC', 'POD', 'SEAL_PHOTO', 'INVOICE', 'TIME_SHEET', 'OTHER'))`,
+      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_started_at TIMESTAMPTZ DEFAULT NULL`,
+      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_finished_at TIMESTAMPTZ DEFAULT NULL`,
+      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL`,
+      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL`,
+      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL`
+    ];
+
+    for (const stmt of statements) {
+      try {
+        await pgPool.query(stmt);
+      } catch (stmtErr) {
+        // Individual statement error shouldn't abort remaining migrations
+        console.warn("PostgreSQL migration note for statement:", stmt.slice(0, 50), "->", stmtErr instanceof Error ? stmtErr.message : stmtErr);
+      }
+    }
   })();
   return migrationPromise;
 }

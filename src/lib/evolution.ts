@@ -15,12 +15,12 @@ export interface EvolutionConfig {
   enabled: boolean;
 }
 
-export async function getEvolutionConfig(): Promise<EvolutionConfig> {
+export async function getEvolutionConfig(overrides?: Partial<EvolutionConfig>): Promise<EvolutionConfig> {
   const settings = await getCompanySettings().catch(() => null);
-  const apiUrl = (settings?.evolution_api_url || process.env.EVOLUTION_API_URL || "").trim().replace(/\/$/, "");
-  const apiKey = (settings?.evolution_api_key || process.env.EVOLUTION_API_KEY || "").trim();
-  const instance = (settings?.evolution_instance_name || process.env.EVOLUTION_INSTANCE_NAME || "chithila").trim();
-  const enabled = Boolean(settings?.evolution_enabled ?? (process.env.EVOLUTION_ENABLED === "true"));
+  const apiUrl = (overrides?.apiUrl || settings?.evolution_api_url || process.env.EVOLUTION_API_URL || "").trim().replace(/\/$/, "");
+  const apiKey = (overrides?.apiKey || settings?.evolution_api_key || process.env.EVOLUTION_API_KEY || "").trim();
+  const instance = (overrides?.instance || settings?.evolution_instance_name || process.env.EVOLUTION_INSTANCE_NAME || "chithila").trim();
+  const enabled = Boolean(overrides?.enabled ?? settings?.evolution_enabled ?? (process.env.EVOLUTION_ENABLED === "true"));
 
   return { apiUrl, apiKey, instance, enabled };
 }
@@ -41,8 +41,8 @@ export interface EvolutionConnectionStatus {
 /**
  * Checks the connection state of the Evolution API instance
  */
-export async function getEvolutionConnectionStatus(): Promise<EvolutionConnectionStatus> {
-  const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
+export async function getEvolutionConnectionStatus(overrides?: Partial<EvolutionConfig>): Promise<EvolutionConnectionStatus> {
+  const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig(overrides);
 
   if (!apiUrl || !apiKey) {
     return {
@@ -162,8 +162,9 @@ export interface EvolutionConnectResult {
 export async function getEvolutionConnectData(options?: {
   number?: string;
   appUrl?: string;
+  config?: Partial<EvolutionConfig>;
 }): Promise<EvolutionConnectResult> {
-  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig(options?.config);
 
   if (!apiUrl || !apiKey) {
     return { ok: false, error: "Evolution API URL and API Key are not configured." };
@@ -275,8 +276,8 @@ export async function getEvolutionConnectData(options?: {
 /**
  * Disconnects / logs out the Evolution WhatsApp instance
  */
-export async function disconnectEvolutionInstance(): Promise<{ ok: boolean; error?: string }> {
-  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+export async function disconnectEvolutionInstance(overrides?: Partial<EvolutionConfig>): Promise<{ ok: boolean; error?: string }> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig(overrides);
   if (!apiUrl || !apiKey) {
     return { ok: false, error: "Evolution API URL and API Key are not configured." };
   }
@@ -303,8 +304,8 @@ export async function disconnectEvolutionInstance(): Promise<{ ok: boolean; erro
 /**
  * Restarts the Evolution WhatsApp instance
  */
-export async function restartEvolutionInstance(): Promise<{ ok: boolean; error?: string }> {
-  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+export async function restartEvolutionInstance(overrides?: Partial<EvolutionConfig>): Promise<{ ok: boolean; error?: string }> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig(overrides);
   if (!apiUrl || !apiKey) {
     return { ok: false, error: "Evolution API URL and API Key are not configured." };
   }
@@ -331,8 +332,11 @@ export async function restartEvolutionInstance(): Promise<{ ok: boolean; error?:
 /**
  * Configures Evolution API webhook to point to our portal so incoming messages trigger the AI assistant
  */
-export async function setupEvolutionWebhook(appUrl?: string): Promise<{ ok: boolean; webhookUrl?: string; error?: string }> {
-  const { apiUrl, apiKey, instance } = await getEvolutionConfig();
+export async function setupEvolutionWebhook(
+  appUrl?: string,
+  overrides?: Partial<EvolutionConfig>
+): Promise<{ ok: boolean; webhookUrl?: string; error?: string }> {
+  const { apiUrl, apiKey, instance } = await getEvolutionConfig(overrides);
   if (!apiUrl || !apiKey) {
     return { ok: false, error: "Evolution API URL and API Key are not configured." };
   }
