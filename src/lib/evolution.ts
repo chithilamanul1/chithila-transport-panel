@@ -63,6 +63,19 @@ export async function getEvolutionConnectionStatus(overrides?: Partial<Evolution
       signal: AbortSignal.timeout(5000),
     });
 
+    const stateContentType = stateRes.headers.get("content-type") || "";
+    if (stateRes.status === 404 && !stateContentType.includes("application/json")) {
+      return {
+        configured: true,
+        enabled,
+        state: "offline",
+        connected: false,
+        instanceName: instance,
+        apiUrl,
+        error: `Server at ${apiUrl} returned 404 Not Found (reverse proxy not connected to Evolution API container). Check Dokploy Compose & Domains configuration.`,
+      };
+    }
+
     const stateData = await stateRes.json().catch(() => ({}));
 
     // If instance is not found (404), mark as not_created
@@ -177,6 +190,14 @@ export async function getEvolutionConnectData(options?: {
       signal: AbortSignal.timeout(5000),
     });
 
+    const checkContentType = checkRes.headers.get("content-type") || "";
+    if (checkRes.status === 404 && !checkContentType.includes("application/json")) {
+      return {
+        ok: false,
+        error: `Evolution API server at ${apiUrl} returned 404 Not Found. Dokploy is not routing traffic to Evolution API. Please deploy the compose file and verify the Domains tab points to service "evolution-api" port 8080.`,
+      };
+    }
+
     if (checkRes.status === 404) {
       // Create the instance
       const createRes = await fetch(`${apiUrl}/instance/create`, {
@@ -202,10 +223,26 @@ export async function getEvolutionConnectData(options?: {
       });
 
       const createData = await createRes.json().catch(() => ({}));
-      if (!createRes.ok && createRes.status !== 403 && !createData?.message?.includes?.("already in use")) {
+      const createDataStr = JSON.stringify(createData).toLowerCase();
+      const isAlreadyExists =
+        createRes.status === 403 ||
+        (createRes.status === 400 && (createDataStr.includes("already") || createDataStr.includes("exists"))) ||
+        createDataStr.includes("already in use") ||
+        createDataStr.includes("already exists");
+
+      if (!createRes.ok && !isAlreadyExists) {
+        if (createRes.status === 404) {
+          return {
+            ok: false,
+            error: `Evolution API at ${apiUrl} returned HTTP 404 (Not Found). Please ensure Evolution API is running in Dokploy and mapped to port 8080 in Domains.`,
+          };
+        }
+        const errMsg = Array.isArray(createData?.message)
+          ? createData.message.join(", ")
+          : createData?.message || `Failed to create instance "${instance}" (HTTP ${createRes.status})`;
         return {
           ok: false,
-          error: createData?.message || `Failed to create instance "${instance}" (HTTP ${createRes.status})`,
+          error: errMsg,
         };
       }
     }
