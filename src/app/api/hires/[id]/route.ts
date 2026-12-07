@@ -181,9 +181,17 @@ export async function DELETE(
     return NextResponse.json({ ok: true, hire: updated });
   }
 
-  const deleted = await deleteTripHire(id);
+  const permanent = new URL(request.url).searchParams.get("permanent") === "true";
+  const deleted = await deleteTripHire(id, permanent);
   if (!deleted) {
     return NextResponse.json({ error: "Hire not found" }, { status: 404 });
   }
-  return NextResponse.json({ ok: true, deletedId: id });
+
+  if (permanent && deleted.staged_docs) {
+    for (const doc of deleted.staged_docs) {
+      await deleteStoredFile(doc.storage_path).catch(() => undefined);
+    }
+  }
+
+  return NextResponse.json({ ok: true, deletedId: id, permanent });
 }

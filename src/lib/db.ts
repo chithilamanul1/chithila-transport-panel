@@ -5,8 +5,10 @@ import { getMongoDb } from "./mongo";
 import { getPgPool } from "./pg";
 import { getSupabaseAdmin } from "./supabase";
 import type {
+  ClientProfile,
   CompanySettings,
   DocType,
+  DriverBattaRecord,
   DriverDailyUploadRecord,
   GmailTokenRecord,
   HireStagedDoc,
@@ -15,6 +17,7 @@ import type {
   PODocumentRecord,
   PORequestRecord,
   POStatus,
+  PaymentStatus,
   PortalUser,
   RefLookupBundle,
   SubmissionLogRecord,
@@ -33,7 +36,67 @@ interface LocalStore {
   company_settings: CompanySettings;
   whatsapp_messages: WhatsAppMessageLog[];
   submission_logs: SubmissionLogRecord[];
+  client_profiles?: ClientProfile[];
+  driver_batta_logs?: DriverBattaRecord[];
 }
+
+export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
+  {
+    id: "advantis-fz",
+    name: "Advantis Free Zone",
+    bill_to: "ADVANTIS FREE ZONE\nIPZ\nKATUNAYAKE",
+    ref_prefix: "H.F.Z",
+    default_from: "ADVANTIS FREE ZONE",
+    default_to: "KATUNAYAKE",
+    contact_email: "advantis@hayleysfreezone.com",
+    is_default: true,
+    created_at: "2026-01-01T00:00:00.000Z",
+  },
+  {
+    id: "green-space",
+    name: "Green Space Logistics",
+    bill_to: "GREEN SPACE LOGISTICS (PVT) LTD\nCOLOMBO 15",
+    ref_prefix: "G.S",
+    default_from: "GREEN SPACE",
+    default_to: "COLOMBO",
+    contact_email: "ops@greenspace.lk",
+    is_default: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+  },
+  {
+    id: "scanwell",
+    name: "Scanwell Logistics",
+    bill_to: "SCANWELL LOGISTICS (COLOMBO) (PVT) LTD\n67/1, HUDSON ROAD, COLOMBO 03",
+    ref_prefix: "SCN",
+    default_from: "COLOMBO",
+    default_to: "BIA KATUNAYAKE",
+    contact_email: "info@scanwell.com",
+    is_default: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+  },
+  {
+    id: "elsteel",
+    name: "Elsteel",
+    bill_to: "ELSTEEL (PVT) LTD\nSPUR ROAD 2, E.P.Z\nKATUNAYAKE",
+    ref_prefix: "ELS",
+    default_from: "KATUNAYAKE EPZ",
+    default_to: "COLOMBO PORT",
+    contact_email: "logistics@elsteel.com",
+    is_default: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+  },
+  {
+    id: "cristal-malwatta",
+    name: "Cristal Malwatta",
+    bill_to: "CRISTAL LOGISTICS\nMALWATTA",
+    ref_prefix: "CRS",
+    default_from: "MALWATTA",
+    default_to: "KATUNAYAKE",
+    contact_email: "",
+    is_default: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+  },
+];
 
 const DEFAULT_SETTINGS: CompanySettings = {
   id: "default",
@@ -97,6 +160,11 @@ async function readLocalStore(): Promise<LocalStore> {
       company_settings: { ...DEFAULT_SETTINGS, ...(parsed.company_settings || {}) },
       whatsapp_messages: parsed.whatsapp_messages || [],
       submission_logs: parsed.submission_logs || [],
+      client_profiles:
+        parsed.client_profiles && parsed.client_profiles.length
+          ? parsed.client_profiles
+          : DEFAULT_CLIENT_PROFILES,
+      driver_batta_logs: parsed.driver_batta_logs || [],
     };
   } catch {
     return {
@@ -109,6 +177,8 @@ async function readLocalStore(): Promise<LocalStore> {
       company_settings: { ...DEFAULT_SETTINGS },
       whatsapp_messages: [],
       submission_logs: [],
+      client_profiles: DEFAULT_CLIENT_PROFILES,
+      driver_batta_logs: [],
     };
   }
 }
@@ -197,6 +267,15 @@ function mapPgPoRow(row: Record<string, unknown>, docs: PODocumentRecord[] = [])
       row.invoice_amount !== null && row.invoice_amount !== undefined
         ? Number(row.invoice_amount)
         : null,
+    received_amount:
+      row.received_amount !== null && row.received_amount !== undefined
+        ? Number(row.received_amount)
+        : null,
+    deduction_notes: (row.deduction_notes as string) || null,
+    payment_slip_no: (row.payment_slip_no as string) || null,
+    client_name: (row.client_name as string) || null,
+    client_profile_id: (row.client_profile_id as string) || null,
+    deleted_at: row.deleted_at ? normalizePgDate(row.deleted_at) : null,
     payment_status:
       (row.payment_status as PORequestRecord["payment_status"]) || "UNBILLED",
     created_at: normalizePgDate(row.created_at),
@@ -621,6 +700,8 @@ export async function listPORequests(params?: {
   status?: POStatus | "OPEN" | "ALL";
   search?: string;
   vehicle?: string;
+  includeDeleted?: boolean;
+  onlyDeleted?: boolean;
 }): Promise<PORequestRecord[]> {
   let items: PORequestRecord[] = [];
   const mongo = await getMongoDb();
@@ -702,6 +783,12 @@ export async function listPORequests(params?: {
           });
       }
     }
+  }
+
+  if (params?.onlyDeleted) {
+    items = items.filter((p) => Boolean(p.deleted_at));
+  } else if (!params?.includeDeleted) {
+    items = items.filter((p) => !p.deleted_at);
   }
 
   if (params?.status && params.status !== "ALL") {
@@ -1636,9 +1723,35 @@ export async function updatePORequestDetails(
   });
 }
 
-export async function deletePORequest(poId: string): Promise<PORequestRecord | null> {
+export async function deletePORequest(poId: string, hard = false): Promise<PORequestRecord | null> {
   const existing = await getPORequestById(poId);
   if (!existing) return null;
+
+  if (!hard) {
+    const now = new Date().toISOString();
+    const mongo = await getMongoDb();
+    if (mongo) {
+      await mongo.collection("po_requests").updateOne({ id: poId }, { $set: { deleted_at: now } });
+      return { ...existing, deleted_at: now };
+    }
+    const pg = getPgPool();
+    if (pg) {
+      await pg.query("UPDATE po_requests SET deleted_at = NOW() WHERE id = $1", [poId]);
+      return { ...existing, deleted_at: now };
+    }
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      await supabase.from("po_requests").update({ deleted_at: now }).eq("id", poId);
+      return { ...existing, deleted_at: now };
+    }
+    return mutateLocalStore((store) => {
+      const idx = store.po_requests.findIndex((p) => p.id === poId);
+      if (idx !== -1) {
+        store.po_requests[idx].deleted_at = now;
+      }
+      return { ...existing, deleted_at: now };
+    });
+  }
 
   const mongo = await getMongoDb();
   if (mongo) {
@@ -1692,6 +1805,37 @@ export async function deletePORequest(poId: string): Promise<PORequestRecord | n
         : u
     );
     return existing;
+  });
+}
+
+export async function restorePORequest(poId: string): Promise<PORequestRecord | null> {
+  const existing = await getPORequestById(poId);
+  if (!existing) return null;
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("po_requests").updateOne({ id: poId }, { $set: { deleted_at: null } });
+    return { ...existing, deleted_at: null };
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query("UPDATE po_requests SET deleted_at = NULL WHERE id = $1", [poId]);
+    return { ...existing, deleted_at: null };
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("po_requests").update({ deleted_at: null }).eq("id", poId);
+    return { ...existing, deleted_at: null };
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.po_requests.findIndex((p) => p.id === poId);
+    if (idx !== -1) {
+      store.po_requests[idx].deleted_at = null;
+    }
+    return { ...existing, deleted_at: null };
   });
 }
 
@@ -2040,6 +2184,12 @@ export async function listDriverDailyUploads(params?: {
   if (params?.driverId?.trim()) {
     rows = rows.filter((r) => r.driver_id === params.driverId);
   }
+  if (params?.onlyDeleted) {
+    items = items.filter((p) => Boolean(p.deleted_at));
+  } else if (!params?.includeDeleted) {
+    items = items.filter((p) => !p.deleted_at);
+  }
+
   if (params?.status && params.status !== "ALL") {
     rows = rows.filter((r) => r.status === params.status);
   }
@@ -2313,6 +2463,18 @@ function mapPgHireRow(row: Record<string, unknown>): TripHireRecord {
     cargo_charges: num(row.cargo_charges),
     other_charge_amount: num(row.other_charge_amount),
     deduction: num(row.deduction),
+    batta_amount: num(row.batta_amount),
+    advance_amount: num(row.advance_amount),
+    waiting_hours: num(row.waiting_hours),
+    waiting_charge: num(row.waiting_charge),
+    received_amount: num(row.received_amount),
+    payment_status: (row.payment_status as TripHireRecord["payment_status"]) || "UNBILLED",
+    paid_at: row.paid_at ? normalizePgDate(row.paid_at) : null,
+    payment_slip_no: (row.payment_slip_no as string) || null,
+    deduction_notes: (row.deduction_notes as string) || null,
+    client_name: (row.client_name as string) || null,
+    client_profile_id: (row.client_profile_id as string) || null,
+    deleted_at: row.deleted_at ? normalizePgDate(row.deleted_at) : null,
     staged_docs: Array.isArray(row.staged_docs) ? (row.staged_docs as HireStagedDoc[]) : [],
     created_at: normalizePgDate(row.created_at),
     updated_at: normalizePgDate(row.updated_at),
@@ -2320,7 +2482,8 @@ function mapPgHireRow(row: Record<string, unknown>): TripHireRecord {
 }
 
 export async function listTripHires(
-  status?: "WAITING_FOR_PO" | "MATCHED" | "INVOICE_GENERATED" | "ALL"
+  status?: "WAITING_FOR_PO" | "MATCHED" | "INVOICE_GENERATED" | "ALL",
+  options?: { includeDeleted?: boolean; onlyDeleted?: boolean }
 ): Promise<TripHireRecord[]> {
   let rows: TripHireRecord[] = [];
   const mongo = await getMongoDb();
@@ -2356,6 +2519,12 @@ export async function listTripHires(
         });
       }
     }
+  }
+
+  if (options?.onlyDeleted) {
+    rows = rows.filter((r) => Boolean(r.deleted_at));
+  } else if (!options?.includeDeleted) {
+    rows = rows.filter((r) => !r.deleted_at);
   }
 
   if (status && status !== "ALL") {
@@ -2574,9 +2743,35 @@ export async function updateTripHire(
   });
 }
 
-export async function deleteTripHire(id: string): Promise<TripHireRecord | null> {
+export async function deleteTripHire(id: string, hard = false): Promise<TripHireRecord | null> {
   const existing = await getTripHireById(id);
   if (!existing) return null;
+
+  if (!hard) {
+    const now = new Date().toISOString();
+    const mongo = await getMongoDb();
+    if (mongo) {
+      await mongo.collection("trip_hires").updateOne({ id }, { $set: { deleted_at: now } });
+      return { ...existing, deleted_at: now };
+    }
+    const pg = getPgPool();
+    if (pg) {
+      await pg.query("UPDATE trip_hires SET deleted_at = NOW() WHERE id = $1", [id]);
+      return { ...existing, deleted_at: now };
+    }
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      await supabase.from("trip_hires").update({ deleted_at: now }).eq("id", id);
+      return { ...existing, deleted_at: now };
+    }
+    return mutateLocalStore((store) => {
+      const idx = store.trip_hires.findIndex((h) => h.id === id);
+      if (idx !== -1) {
+        store.trip_hires[idx].deleted_at = now;
+      }
+      return { ...existing, deleted_at: now };
+    });
+  }
 
   const mongo = await getMongoDb();
   if (mongo) {
@@ -2592,7 +2787,8 @@ export async function deleteTripHire(id: string): Promise<TripHireRecord | null>
 
   const supabase = getSupabaseAdmin();
   if (supabase) {
-    await supabase.from("trip_hires").delete().eq("id", id);
+    const { error } = await supabase.from("trip_hires").delete().eq("id", id);
+    if (error) throw new Error(error.message);
     return existing;
   }
 
@@ -2602,6 +2798,450 @@ export async function deleteTripHire(id: string): Promise<TripHireRecord | null>
     const [removed] = store.trip_hires.splice(idx, 1);
     return removed;
   });
+}
+
+export async function restoreTripHire(id: string): Promise<TripHireRecord | null> {
+  const existing = await getTripHireById(id);
+  if (!existing) return null;
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("trip_hires").updateOne({ id }, { $set: { deleted_at: null } });
+    return { ...existing, deleted_at: null };
+  }
+
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query("UPDATE trip_hires SET deleted_at = NULL WHERE id = $1", [id]);
+    return { ...existing, deleted_at: null };
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("trip_hires").update({ deleted_at: null }).eq("id", id);
+    return { ...existing, deleted_at: null };
+  }
+
+  return mutateLocalStore((store) => {
+    const idx = store.trip_hires.findIndex((h) => h.id === id);
+    if (idx !== -1) {
+      store.trip_hires[idx].deleted_at = null;
+    }
+    return { ...existing, deleted_at: null };
+  });
+}
+
+export async function listTrashItems(): Promise<{
+  pos: PORequestRecord[];
+  hires: TripHireRecord[];
+}> {
+  const [pos, hires] = await Promise.all([
+    listPORequests({ onlyDeleted: true }),
+    listTripHires("ALL", { onlyDeleted: true }),
+  ]);
+  return { pos, hires };
+}
+
+export async function emptyTrash(olderThanDays = 0): Promise<{ deletedPos: number; deletedHires: number }> {
+  const { pos, hires } = await listTrashItems();
+  const now = Date.now();
+  const cutoff = olderThanDays > 0 ? now - olderThanDays * 86400000 : Infinity;
+
+  let deletedPos = 0;
+  let deletedHires = 0;
+
+  for (const po of pos) {
+    const deletedTime = po.deleted_at ? new Date(po.deleted_at).getTime() : 0;
+    if (olderThanDays === 0 || deletedTime <= cutoff) {
+      await deletePORequest(po.id, true);
+      deletedPos++;
+    }
+  }
+
+  for (const hire of hires) {
+    const deletedTime = hire.deleted_at ? new Date(hire.deleted_at).getTime() : 0;
+    if (olderThanDays === 0 || deletedTime <= cutoff) {
+      await deleteTripHire(hire.id, true);
+      deletedHires++;
+    }
+  }
+
+  return { deletedPos, deletedHires };
+}
+
+export async function updatePaymentDetails(params: {
+  id: string;
+  type: "po" | "hire";
+  payment_status: PaymentStatus;
+  received_amount?: number | null;
+  payment_slip_no?: string | null;
+  deduction_notes?: string | null;
+  invoice_amount?: number | null;
+  paid_at?: string | null;
+}): Promise<{ ok: boolean; item: PORequestRecord | TripHireRecord | null }> {
+  const now = new Date().toISOString();
+  const paidAt = params.payment_status === "PAID" ? (params.paid_at || now) : null;
+
+  if (params.type === "po") {
+    const existing = await getPORequestById(params.id);
+    if (!existing) return { ok: false, item: null };
+
+    const patch: Partial<PORequestRecord> = {
+      payment_status: params.payment_status,
+      paid_at: paidAt,
+      received_amount: params.received_amount !== undefined ? params.received_amount : existing.received_amount,
+      payment_slip_no: params.payment_slip_no !== undefined ? params.payment_slip_no : existing.payment_slip_no,
+      deduction_notes: params.deduction_notes !== undefined ? params.deduction_notes : existing.deduction_notes,
+      invoice_amount: params.invoice_amount !== undefined ? params.invoice_amount : existing.invoice_amount,
+    };
+
+    const mongo = await getMongoDb();
+    if (mongo) {
+      await mongo.collection("po_requests").updateOne({ id: params.id }, { $set: patch });
+      return { ok: true, item: { ...existing, ...patch } };
+    }
+    const pg = getPgPool();
+    if (pg) {
+      await pg.query(
+        "UPDATE po_requests SET payment_status=$1, paid_at=$2, received_amount=$3, payment_slip_no=$4, deduction_notes=$5, invoice_amount=COALESCE($6, invoice_amount) WHERE id=$7",
+        [patch.payment_status, patch.paid_at, patch.received_amount, patch.payment_slip_no, patch.deduction_notes, patch.invoice_amount, params.id]
+      );
+      return { ok: true, item: { ...existing, ...patch } };
+    }
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      await supabase.from("po_requests").update(patch).eq("id", params.id);
+      return { ok: true, item: { ...existing, ...patch } };
+    }
+    return mutateLocalStore((store) => {
+      const idx = store.po_requests.findIndex((p) => p.id === params.id);
+      if (idx !== -1) {
+        store.po_requests[idx] = { ...store.po_requests[idx], ...patch };
+        return { ok: true, item: store.po_requests[idx] };
+      }
+      return { ok: false, item: null };
+    });
+  } else {
+    const existing = await getTripHireById(params.id);
+    if (!existing) return { ok: false, item: null };
+
+    const patch: Partial<TripHireRecord> = {
+      payment_status: params.payment_status,
+      paid_at: paidAt,
+      received_amount: params.received_amount !== undefined ? params.received_amount : existing.received_amount,
+      payment_slip_no: params.payment_slip_no !== undefined ? params.payment_slip_no : existing.payment_slip_no,
+      deduction_notes: params.deduction_notes !== undefined ? params.deduction_notes : existing.deduction_notes,
+      transport_charge: params.invoice_amount !== undefined ? params.invoice_amount : existing.transport_charge,
+    };
+
+    const mongo = await getMongoDb();
+    if (mongo) {
+      await mongo.collection("trip_hires").updateOne({ id: params.id }, { $set: patch });
+      return { ok: true, item: { ...existing, ...patch } };
+    }
+    const pg = getPgPool();
+    if (pg) {
+      await pg.query(
+        "UPDATE trip_hires SET payment_status=$1, paid_at=$2, received_amount=$3, payment_slip_no=$4, deduction_notes=$5, transport_charge=COALESCE($6, transport_charge) WHERE id=$7",
+        [patch.payment_status, patch.paid_at, patch.received_amount, patch.payment_slip_no, patch.deduction_notes, patch.transport_charge, params.id]
+      );
+      return { ok: true, item: { ...existing, ...patch } };
+    }
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      await supabase.from("trip_hires").update(patch).eq("id", params.id);
+      return { ok: true, item: { ...existing, ...patch } };
+    }
+    return mutateLocalStore((store) => {
+      const idx = store.trip_hires.findIndex((h) => h.id === params.id);
+      if (idx !== -1) {
+        store.trip_hires[idx] = { ...store.trip_hires[idx], ...patch };
+        return { ok: true, item: store.trip_hires[idx] };
+      }
+      return { ok: false, item: null };
+    });
+  }
+}
+
+// Client Profiles
+export async function listClientProfiles(): Promise<ClientProfile[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const profiles = await mongo.collection<ClientProfile>("client_profiles").find({}, { projection: { _id: 0 } }).toArray();
+    if (profiles && profiles.length) return profiles;
+    return DEFAULT_CLIENT_PROFILES;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query("SELECT * FROM client_profiles ORDER BY name ASC");
+      if (res.rows.length) return res.rows as ClientProfile[];
+    } catch {}
+    return DEFAULT_CLIENT_PROFILES;
+  }
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    try {
+      const { data } = await supabase.from("client_profiles").select("*").order("name", { ascending: true });
+      if (data && data.length) return data as ClientProfile[];
+    } catch {}
+    return DEFAULT_CLIENT_PROFILES;
+  }
+  const store = await readLocalStore();
+  return store.client_profiles && store.client_profiles.length ? store.client_profiles : DEFAULT_CLIENT_PROFILES;
+}
+
+export async function saveClientProfile(profile: ClientProfile): Promise<ClientProfile> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("client_profiles").updateOne({ id: profile.id }, { $set: profile }, { upsert: true });
+    return profile;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query(
+      "INSERT INTO client_profiles (id, name, bill_to, ref_prefix, default_from, default_to, contact_email, phone, vat_reg_no, is_default, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, bill_to = EXCLUDED.bill_to, ref_prefix = EXCLUDED.ref_prefix, default_from = EXCLUDED.default_from, default_to = EXCLUDED.default_to, contact_email = EXCLUDED.contact_email, phone = EXCLUDED.phone, vat_reg_no = EXCLUDED.vat_reg_no, is_default = EXCLUDED.is_default",
+      [profile.id, profile.name, profile.bill_to, profile.ref_prefix, profile.default_from, profile.default_to, profile.contact_email || null, profile.phone || null, profile.vat_reg_no || null, Boolean(profile.is_default), profile.created_at || new Date().toISOString()]
+    );
+    return profile;
+  }
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("client_profiles").upsert(profile);
+    return profile;
+  }
+  return mutateLocalStore((store) => {
+    store.client_profiles = store.client_profiles || [...DEFAULT_CLIENT_PROFILES];
+    const idx = store.client_profiles.findIndex((p) => p.id === profile.id);
+    if (idx >= 0) store.client_profiles[idx] = profile;
+    else store.client_profiles.push(profile);
+    return profile;
+  });
+}
+
+export async function deleteClientProfile(id: string): Promise<boolean> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("client_profiles").deleteOne({ id });
+    return true;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query("DELETE FROM client_profiles WHERE id = $1", [id]);
+    return true;
+  }
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("client_profiles").delete().eq("id", id);
+    return true;
+  }
+  return mutateLocalStore((store) => {
+    store.client_profiles = (store.client_profiles || []).filter((p) => p.id !== id);
+    return true;
+  });
+}
+
+// Driver Batta & Advances
+export async function listDriverBattaLogs(filter?: {
+  driverId?: string;
+  driverName?: string;
+  month?: string;
+}): Promise<DriverBattaRecord[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    let q: Record<string, unknown> = {};
+    if (filter?.driverId) q.driver_id = filter.driverId;
+    if (filter?.driverName) q.driver_name = filter.driverName;
+    const logs = await mongo.collection<DriverBattaRecord>("driver_batta_logs").find(q, { projection: { _id: 0 } }).sort({ trip_date: -1 }).toArray();
+    if (filter?.month) return logs.filter(l => l.trip_date.startsWith(filter.month!));
+    return logs;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query("SELECT * FROM driver_batta_logs ORDER BY trip_date DESC, created_at DESC");
+      let list = res.rows as DriverBattaRecord[];
+      if (filter?.driverId) list = list.filter(l => l.driver_id === filter.driverId);
+      if (filter?.driverName) list = list.filter(l => l.driver_name.toLowerCase().includes(filter.driverName!.toLowerCase()));
+      if (filter?.month) list = list.filter(l => l.trip_date.startsWith(filter.month!));
+      return list;
+    } catch {}
+  }
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    try {
+      const { data } = await supabase.from("driver_batta_logs").select("*").order("trip_date", { ascending: false });
+      let list = (data || []) as DriverBattaRecord[];
+      if (filter?.driverId) list = list.filter(l => l.driver_id === filter.driverId);
+      if (filter?.driverName) list = list.filter(l => l.driver_name.toLowerCase().includes(filter.driverName!.toLowerCase()));
+      if (filter?.month) list = list.filter(l => l.trip_date.startsWith(filter.month!));
+      return list;
+    } catch {}
+  }
+  const store = await readLocalStore();
+  let list = store.driver_batta_logs || [];
+  if (filter?.driverId) list = list.filter(l => l.driver_id === filter.driverId);
+  if (filter?.driverName) list = list.filter(l => l.driver_name.toLowerCase().includes(filter.driverName!.toLowerCase()));
+  if (filter?.month) list = list.filter(l => l.trip_date.startsWith(filter.month!));
+  return list;
+}
+
+export async function createDriverBattaLog(
+  input: Omit<DriverBattaRecord, "id" | "created_at">
+): Promise<DriverBattaRecord> {
+  const record: DriverBattaRecord = {
+    ...input,
+    id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("driver_batta_logs").insertOne({ ...record });
+    return record;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query(
+      "INSERT INTO driver_batta_logs (id, driver_id, driver_name, trip_date, vehicle_no, route, ref_no, batta_amount, advance_amount, notes, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+      [record.id, record.driver_id || null, record.driver_name, record.trip_date, record.vehicle_no, record.route, record.ref_no || null, record.batta_amount, record.advance_amount, record.notes || null, record.created_at]
+    );
+    return record;
+  }
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("driver_batta_logs").insert(record);
+    return record;
+  }
+  return mutateLocalStore((store) => {
+    store.driver_batta_logs = store.driver_batta_logs || [];
+    store.driver_batta_logs.unshift(record);
+    return record;
+  });
+}
+
+export async function deleteDriverBattaLog(id: string): Promise<boolean> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("driver_batta_logs").deleteOne({ id });
+    return true;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    await pg.query("DELETE FROM driver_batta_logs WHERE id = $1", [id]);
+    return true;
+  }
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    await supabase.from("driver_batta_logs").delete().eq("id", id);
+    return true;
+  }
+  return mutateLocalStore((store) => {
+    store.driver_batta_logs = (store.driver_batta_logs || []).filter(l => l.id !== id);
+    return true;
+  });
+}
+
+// Duplicate & Rate Variance Warnings
+export interface WarningCheckResult {
+  hasWarnings: boolean;
+  warnings: Array<{
+    type: "DUPLICATE_PO" | "DUPLICATE_CUSDEC" | "DUPLICATE_TRIP" | "RATE_VARIANCE";
+    message: string;
+    severity: "warning" | "alert";
+  }>;
+}
+
+export async function checkForWarnings(candidate: {
+  id?: string;
+  po_number?: string;
+  cusdec_no?: string;
+  vehicle_no?: string;
+  trip_date?: string;
+  route_from?: string;
+  route_to?: string;
+  charge?: number | null;
+}): Promise<WarningCheckResult> {
+  const warnings: WarningCheckResult["warnings"] = [];
+  const [pos, hires] = await Promise.all([listPORequests(), listTripHires("ALL")]);
+
+  // 1. Duplicate PO Number
+  if (candidate.po_number && candidate.po_number.trim()) {
+    const poNorm = candidate.po_number.trim().toLowerCase();
+    const dup = pos.find(p => p.id !== candidate.id && p.po_number.toLowerCase() === poNorm);
+    if (dup) {
+      warnings.push({
+        type: "DUPLICATE_PO",
+        message: `PO Number "${candidate.po_number}" already exists in the system (dated ${dup.email_received_at ? dup.email_received_at.slice(0, 10) : "earlier"}).`,
+        severity: "alert",
+      });
+    }
+  }
+
+  // 2. Duplicate Cusdec
+  if (candidate.cusdec_no && candidate.cusdec_no.trim()) {
+    const cusdecNorm = candidate.cusdec_no.trim().toUpperCase();
+    const dupPo = pos.find(p => p.id !== candidate.id && p.cusdec_no && p.cusdec_no.trim().toUpperCase() === cusdecNorm);
+    const dupHire = hires.find(h => h.id !== candidate.id && h.cusdec_no && h.cusdec_no.trim().toUpperCase() === cusdecNorm);
+    if (dupPo || dupHire) {
+      const matchLabel = dupHire ? `Ref ${dupHire.transport_ref_no}` : `PO ${dupPo ? dupPo.po_number : ""}`;
+      warnings.push({
+        type: "DUPLICATE_CUSDEC",
+        message: `Cusdec "${candidate.cusdec_no}" was already entered for ${matchLabel}. Please verify if this is a repeat hire.`,
+        severity: "warning",
+      });
+    }
+  }
+
+  // 3. Duplicate Vehicle Trip on the same date
+  if (candidate.vehicle_no && candidate.vehicle_no.trim() && candidate.trip_date && candidate.trip_date.trim()) {
+    const vNorm = candidate.vehicle_no.trim().toLowerCase();
+    const dNorm = candidate.trip_date.trim();
+    const sameDay = hires.find(h =>
+      h.id !== candidate.id &&
+      h.trip_date === dNorm &&
+      h.vehicle_no.toLowerCase() === vNorm
+    );
+    if (sameDay) {
+      warnings.push({
+        type: "DUPLICATE_TRIP",
+        message: `Lorry ${candidate.vehicle_no} already has a logged trip on ${dNorm} (${sameDay.transport_from} -> ${sameDay.transport_to}, Ref ${sameDay.transport_ref_no}).`,
+        severity: "warning",
+      });
+    }
+  }
+
+  // 4. Rate variance check
+  if (candidate.charge && candidate.charge > 0 && ((candidate.route_from && candidate.route_from.trim()) || (candidate.route_to && candidate.route_to.trim()))) {
+    const fromNorm = (candidate.route_from || "").toLowerCase().trim();
+    const toNorm = (candidate.route_to || "").toLowerCase().trim();
+
+    const historical = hires.filter(h =>
+      h.id !== candidate.id &&
+      h.transport_charge &&
+      h.transport_charge > 0 &&
+      (!fromNorm || h.transport_from.toLowerCase().includes(fromNorm) || fromNorm.includes(h.transport_from.toLowerCase())) &&
+      (!toNorm || h.transport_to.toLowerCase().includes(toNorm) || toNorm.includes(h.transport_to.toLowerCase()))
+    );
+
+    if (historical.length >= 2) {
+      const charges = historical.map(h => h.transport_charge).sort((a, b) => a - b);
+      const median = charges[Math.floor(charges.length / 2)];
+      const diff = Math.abs(candidate.charge - median);
+      const pct = (diff / median) * 100;
+      if (pct > 25) {
+        warnings.push({
+          type: "RATE_VARIANCE",
+          message: `Entered rate (RS ${candidate.charge.toLocaleString()}) differs by ${Math.round(pct)}% from typical rate for this route (usually ~RS ${median.toLocaleString()}).`,
+          severity: "warning",
+        });
+      }
+    }
+  }
+
+  return {
+    hasWarnings: warnings.length > 0,
+    warnings,
+  };
 }
 
 function parseInvoiceDateToIsoDate(ddmmyy?: string | null): string {

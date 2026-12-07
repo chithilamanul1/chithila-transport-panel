@@ -65,6 +65,11 @@ export async function POST(request: Request) {
       .trim();
     let notes = String(formData.get("notes") || "").trim();
     const convertImagesToPdf = formData.get("convertToPdf") !== "false";
+    const tripStartedAt = String(formData.get("tripStartedAt") || "").trim() || null;
+    const tripFinishedAt = String(formData.get("tripFinishedAt") || "").trim() || null;
+    const waitingHours = formData.get("waitingHours") ? Number(formData.get("waitingHours")) : null;
+    const battaAmount = formData.get("battaAmount") ? Number(formData.get("battaAmount")) : null;
+    const advanceAmount = formData.get("advanceAmount") ? Number(formData.get("advanceAmount")) : null;
 
     const files = formData
       .getAll("files")
@@ -150,6 +155,11 @@ export async function POST(request: Request) {
         storage_path: stored.storagePath,
         file_url: stored.fileUrl,
         notes,
+        trip_started_at: tripStartedAt,
+        trip_finished_at: tripFinishedAt,
+        waiting_hours: waitingHours,
+        batta_amount: battaAmount,
+        advance_amount: advanceAmount,
       });
       createdUploads.push(rec);
     }
@@ -175,6 +185,11 @@ export async function POST(request: Request) {
         storage_path: stored.storagePath,
         file_url: stored.fileUrl,
         notes,
+        trip_started_at: tripStartedAt,
+        trip_finished_at: tripFinishedAt,
+        waiting_hours: waitingHours,
+        batta_amount: battaAmount,
+        advance_amount: advanceAmount,
       });
       createdUploads.push(rec);
     }

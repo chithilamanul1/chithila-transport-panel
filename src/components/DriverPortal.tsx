@@ -39,6 +39,11 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
   const [driverTab, setDriverTab] = useState<"DAILY" | "BY_PO">("DAILY");
 
   // --- Mode 1: Daily Trip Scan (By Date + Lorry, NO PO number needed) ---
+  const [lang, setLang] = useState<"EN" | "SI">("EN");
+  const [tripStartedAt, setTripStartedAt] = useState("");
+  const [tripFinishedAt, setTripFinishedAt] = useState("");
+  const [battaAmount, setBattaAmount] = useState("");
+  const [advanceAmount, setAdvanceAmount] = useState("");
   const [tripDate, setTripDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [vehicleNo, setVehicleNo] = useState(user.assigned_vehicle || "");
   const [dailyDocType, setDailyDocType] = useState<DocType>("GATE_PASS");
@@ -159,6 +164,17 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
         fd.set("poNumber", dailyPoNumber.trim());
       }
       if (dailyNotes.trim()) fd.set("notes", dailyNotes.trim());
+      if (tripStartedAt) fd.set("tripStartedAt", tripStartedAt);
+      if (tripFinishedAt) fd.set("tripFinishedAt", tripFinishedAt);
+      if (tripStartedAt && tripFinishedAt) {
+        const [sh, sm] = tripStartedAt.split(":").map(Number);
+        const [eh, em] = tripFinishedAt.split(":").map(Number);
+        const durHrs = (eh * 60 + em - (sh * 60 + sm)) / 60;
+        const wait = Math.max(0, Math.round((durHrs - 3) * 10) / 10);
+        if (wait > 0) fd.set("waitingHours", String(wait));
+      }
+      if (battaAmount) fd.set("battaAmount", battaAmount);
+      if (advanceAmount) fd.set("advanceAmount", advanceAmount);
       fd.set("convertToPdf", String(convertToPdf));
       for (const f of dailyFiles) {
         fd.append("files", f);
@@ -180,6 +196,10 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
       setDailyNotes("");
       setDailyCustomLabel("");
       setDailyPoNumber("");
+      setTripStartedAt("");
+      setTripFinishedAt("");
+      setBattaAmount("");
+      setAdvanceAmount("");
       setDailyFeedback({
         type: "ok",
         text: `Converted & saved ${data.uploads?.length || 1} PDF(s) for ${tripDate}.${matchedText}`,
@@ -283,6 +303,15 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLang((l) => (l === "EN" ? "SI" : "EN"))}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition flex items-center gap-1 shadow-sm"
+              title="Switch language between Sinhala and English"
+            >
+              <span>🌐</span>
+              <span>{lang === "EN" ? "සිංහල" : "English"}</span>
+            </button>
             <InstallAppButton compact />
             {user.role === "ADMIN" && (
               <button
@@ -327,7 +356,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
                   : "text-slate-300 hover:text-white"
               }`}
             >
-              Daily Scan (No PO Needed)
+              {lang === "SI" ? "දෛනික ලේඛන (PO අනවශ්‍යයි)" : "Daily Scan (No PO Needed)"}
             </button>
             <button
               type="button"
@@ -338,7 +367,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
                   : "text-slate-300 hover:text-white"
               }`}
             >
-              By PO Number ({pos.length})
+              {lang === "SI" ? `PO අංකයෙන් (${pos.length})` : `By PO Number (${pos.length})`}
             </button>
           </div>
         </div>
@@ -384,7 +413,7 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-600 mb-1">
-                    Lorry / Vehicle No
+                    {lang === "SI" ? "ලොරි / වාහන අංකය" : "Lorry / Vehicle No"}
                   </label>
                   <input
                     type="text"
@@ -397,25 +426,122 @@ export function DriverPortal({ user }: { user: PublicPortalUser }) {
                 </div>
               </div>
 
+              {/* One-Tap Trip Timestamps & Detention Calculator */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                <div className="text-xs font-bold text-slate-700 flex items-center justify-between">
+                  <span>⏱️ {lang === "SI" ? "ගමන් වේලාවන් (One-Tap Time)" : "Trip Start / Finish Time"}</span>
+                  {tripStartedAt && tripFinishedAt && (
+                    <span className="text-[11px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
+                      {(() => {
+                        const [sh, sm] = tripStartedAt.split(":").map(Number);
+                        const [eh, em] = tripFinishedAt.split(":").map(Number);
+                        const dur = (eh * 60 + em - (sh * 60 + sm)) / 60;
+                        const wait = Math.max(0, Math.round((dur - 3) * 10) / 10);
+                        return wait > 0
+                          ? `${dur.toFixed(1)} hrs (${wait} hrs Detention)`
+                          : `${dur.toFixed(1)} hrs total`;
+                      })()}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+                      setTripStartedAt(timeStr);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      tripStartedAt
+                        ? "bg-emerald-600 text-white shadow-sm"
+                        : "bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100"
+                    }`}
+                  >
+                    <span>▶️</span>
+                    <span>{tripStartedAt ? `${lang === "SI" ? "ආරම්භය" : "Started"}: ${tripStartedAt}` : (lang === "SI" ? "ගමන ආරම්භ කළා" : "Trip Started")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+                      setTripFinishedAt(timeStr);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      tripFinishedAt
+                        ? "bg-blue-600 text-white shadow-sm"
+                        : "bg-blue-50 text-blue-800 border border-blue-300 hover:bg-blue-100"
+                    }`}
+                  >
+                    <span>⏹️</span>
+                    <span>{tripFinishedAt ? `${lang === "SI" ? "අවසානය" : "Finished"}: ${tripFinishedAt}` : (lang === "SI" ? "ගමන අවසන් කළා" : "Trip Finished")}</span>
+                  </button>
+                </div>
+
+                {/* Driver Batta & Advance inputs */}
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      {lang === "SI" ? "බත්තා මුදල (LKR)" : "Driver Batta (LKR)"}
+                    </label>
+                    <input
+                      type="number"
+                      placeholder="e.g. 1500"
+                      value={battaAmount}
+                      onChange={(e) => setBattaAmount(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      {lang === "SI" ? "අත්තිකාරම් මුදල (LKR)" : "Advance Taken (LKR)"}
+                    </label>
+                    <input
+                      type="number"
+                      placeholder="e.g. 500"
+                      value={advanceAmount}
+                      onChange={(e) => setAdvanceAmount(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
-                  Document Type
+                  {lang === "SI" ? "ලේඛන වර්ගය (Document Type)" : "Document Type"}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {DOC_TYPES.map((dt) => (
-                    <button
-                      key={dt.value}
-                      type="button"
-                      onClick={() => setDailyDocType(dt.value)}
-                      className={`text-left p-2.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                        dailyDocType === dt.value
-                          ? "bg-blue-600 text-white border-blue-600"
-                          : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
-                      }`}
-                    >
-                      {dt.label}
-                    </button>
-                  ))}
+                  {DOC_TYPES.map((dt) => {
+                    const siMap: Record<string, string> = {
+                      GATE_PASS: "ගේට් පාස් (Gate Pass)",
+                      BOI_PASS: "බීඕඅයි පාස් (BOI Pass)",
+                      TIME_SHEET: "ටයිම් ෂීට් (Time Sheet)",
+                      WEIGHT_SLIP: "බර කිරුම් පත්‍රිකාව",
+                      CUSDEC: "කස්ටම් / Cusdec",
+                      INVOICE: "ඉන්වොයිස් (Invoice)",
+                      PAYMENT_SLIP: "ගෙවීම් රිසිට්පත",
+                      OTHER: "වෙනත් (Other)",
+                    };
+                    const labelText = lang === "SI" ? (siMap[dt.value] || dt.label) : dt.label;
+                    return (
+                      <button
+                        key={dt.value}
+                        type="button"
+                        onClick={() => setDailyDocType(dt.value)}
+                        className={`text-left p-2.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                          dailyDocType === dt.value
+                            ? "bg-blue-600 text-white border-blue-600"
+                            : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        {labelText}
+                      </button>
+                    );
+                  })}
                 </div>
                 {dailyDocType === "OTHER" && (
                   <input

@@ -139,8 +139,14 @@ export interface PORequestRecord {
   invoice_amount?: number | null;
   payment_status?: PaymentStatus;
   paid_at?: string | null;
+  payment_slip_no?: string | null;
+  received_amount?: number | null;
+  deduction_notes?: string | null;
+  client_name?: string | null;
+  client_profile_id?: string | null;
   transport_ref_no?: string | null;
   invoice_data?: InvoicePayload | null;
+  deleted_at?: string | null;
 
   created_at: string;
   updated_at: string;
@@ -218,6 +224,20 @@ export interface TripHireRecord {
   matched_po_number: string | null;
   auto_invoice_doc_id: string | null;
   status: "WAITING_FOR_PO" | "MATCHED" | "INVOICE_GENERATED";
+  driver_name?: string | null;
+  driver_id?: string | null;
+  batta_amount?: number | null;
+  advance_amount?: number | null;
+  waiting_hours?: number | null;
+  waiting_charge?: number | null;
+  payment_status?: PaymentStatus;
+  paid_at?: string | null;
+  payment_slip_no?: string | null;
+  received_amount?: number | null;
+  deduction_notes?: string | null;
+  client_name?: string | null;
+  client_profile_id?: string | null;
+  deleted_at?: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -250,6 +270,12 @@ export interface CompanySettings {
   invoice_cheque_payee?: string;
   next_transport_ref_seq?: number;
   book_001_018_imported?: boolean;
+  evolution_api_url?: string;
+  evolution_api_key?: string;
+  evolution_instance_name?: string;
+  evolution_enabled?: boolean;
+  weekly_backup_enabled?: boolean;
+  weekly_backup_email?: string;
   updated_at: string;
 }
 
@@ -302,6 +328,39 @@ export interface DriverDailyUploadRecord {
   matched_po_number: string | null;
   match_reason: string | null;
   status: "UNMATCHED" | "MATCHED" | "SUBMITTED";
+  trip_started_at?: string | null;
+  trip_finished_at?: string | null;
+  waiting_hours?: number | null;
+  batta_amount?: number | null;
+  advance_amount?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ClientProfile {
+  id: string;
+  name: string;
+  bill_to: string;
+  ref_prefix: string;
+  default_from: string;
+  default_to: string;
+  contact_email?: string;
+  phone?: string;
+  vat_reg_no?: string;
+  is_default?: boolean;
+  created_at: string;
+}
+
+export interface DriverBattaRecord {
+  id: string;
+  driver_id?: string | null;
+  driver_name: string;
+  trip_date: string;
+  vehicle_no: string;
+  route: string;
+  ref_no?: string | null;
+  batta_amount: number;
+  advance_amount: number;
+  notes?: string | null;
+  created_at: string;
 }

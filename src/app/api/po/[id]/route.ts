@@ -96,7 +96,7 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const user = await getSessionUser();
@@ -105,14 +105,19 @@ export async function DELETE(
   }
 
   const { id } = await context.params;
-  const deleted = await deletePORequest(id);
+  const url = new URL(request.url);
+  const permanent = url.searchParams.get("permanent") === "true";
+
+  const deleted = await deletePORequest(id, permanent);
   if (!deleted) {
     return NextResponse.json({ error: "PO not found" }, { status: 404 });
   }
 
-  for (const doc of deleted.documents || []) {
-    await deleteStoredFile(doc.storage_path).catch(() => undefined);
+  if (permanent) {
+    for (const doc of deleted.documents || []) {
+      await deleteStoredFile(doc.storage_path).catch(() => undefined);
+    }
   }
 
-  return NextResponse.json({ ok: true, deletedId: id, poNumber: deleted.po_number });
+  return NextResponse.json({ ok: true, deletedId: id, poNumber: deleted.po_number, permanent });
 }

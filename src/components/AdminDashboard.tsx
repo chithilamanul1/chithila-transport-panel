@@ -45,6 +45,9 @@ import { StatusBadge } from "./StatusBadge";
 import { UploadDispatchModal } from "./UploadDispatchModal";
 import { WhatsAppAIModal } from "./WhatsAppAIModal";
 import { ZipPreviewModal } from "./ZipPreviewModal";
+import { DigitalBookView } from "./DigitalBookView";
+import { TrashBinModal } from "./TrashBinModal";
+import { StatementModal } from "./StatementModal";
 
 function playPoPingChime() {
   if (typeof window === "undefined") return;
@@ -156,6 +159,8 @@ export function AdminDashboard({
   const [showRefLookup, setShowRefLookup] = useState(false);
   const [showAddManualPo, setShowAddManualPo] = useState(false);
   const [showImportZips, setShowImportZips] = useState(false);
+  const [showTrashBin, setShowTrashBin] = useState(false);
+  const [showStatement, setShowStatement] = useState(false);
 
   const syncInFlightRef = useRef(false);
   const knownPoStateRef = useRef<Map<string, number>>(new Map());
@@ -701,7 +706,7 @@ export function AdminDashboard({
             }`}
           >
             <Calendar className="w-3.5 h-3.5 text-sky-400" />
-            Driver Uploads &amp; Monthly
+            Driver Uploads & Book
           </button>
           <button
             type="button"
@@ -726,6 +731,23 @@ export function AdminDashboard({
           >
             <Bot className="w-3.5 h-3.5 text-emerald-400" />
             WhatsApp &amp; QR
+          </button>
+
+          <div className="flex-1" />
+
+          <button
+            type="button"
+            onClick={() => setShowStatement(true)}
+            className="px-4 py-2.5 text-xs font-bold text-amber-300 hover:text-amber-100 flex items-center gap-1.5 whitespace-nowrap"
+          >
+            📑 Statements
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTrashBin(true)}
+            className="px-4 py-2.5 text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1.5 whitespace-nowrap"
+          >
+            🗑️ Trash
           </button>
         </div>
       </header>
@@ -818,11 +840,14 @@ export function AdminDashboard({
             onRefreshAll={fetchPOs}
           />
         ) : section === "MONTHLY" ? (
-          <MonthlySheetPanel
-            pos={pos}
-            onOpenPoModal={(po) => setSelectedPo(po)}
-            onRefreshAll={fetchPOs}
-          />
+          <div className="space-y-6">
+            <DigitalBookView bundles={allBundles} onRefresh={fetchPOs} />
+            <MonthlySheetPanel
+              pos={pos}
+              onOpenPoModal={(po) => setSelectedPo(po)}
+              onRefreshAll={fetchPOs}
+            />
+          </div>
         ) : section === "DRIVERS" ? (
           <DriversPanel />
         ) : section === "WHATSAPP" ? (
@@ -1361,6 +1386,23 @@ export function AdminDashboard({
             await fetchPOs();
             setPoTab("SUBMITTED");
           }}
+        />
+      )}
+
+      {showTrashBin && (
+        <TrashBinModal
+          isOpen={showTrashBin}
+          onClose={() => setShowTrashBin(false)}
+          onRestored={async () => {
+            await fetchPOs();
+          }}
+        />
+      )}
+
+      {showStatement && (
+        <StatementModal
+          isOpen={showStatement}
+          onClose={() => setShowStatement(false)}
         />
       )}
     </div>

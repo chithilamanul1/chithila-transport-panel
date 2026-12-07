@@ -236,3 +236,33 @@ CREATE TABLE IF NOT EXISTS stored_files (
   data BYTEA NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 11. Client Profiles (Advantis Free Zone, Green Space, Scanwell, etc.)
+CREATE TABLE IF NOT EXISTS client_profiles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  bill_to TEXT NOT NULL,
+  ref_prefix TEXT NOT NULL DEFAULT 'H.F.Z',
+  default_from TEXT NOT NULL DEFAULT 'ADVANTIS FREE ZONE',
+  default_to TEXT NOT NULL DEFAULT '',
+  contact_email TEXT,
+  phone TEXT,
+  vat_reg_no TEXT,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 12. Driver Batta & Cash Advance Tracker
+CREATE TABLE IF NOT EXISTS driver_batta_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  driver_id TEXT,
+  driver_name TEXT NOT NULL,
+  trip_date TEXT NOT NULL,
+  vehicle_no TEXT NOT NULL,
+  route TEXT NOT NULL DEFAULT '',
+  ref_no TEXT,
+  batta_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  advance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

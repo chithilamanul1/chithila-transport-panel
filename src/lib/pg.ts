@@ -98,6 +98,69 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         data BYTEA NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS received_amount NUMERIC(12,2) DEFAULT NULL;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS deduction_notes TEXT DEFAULT NULL;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS payment_slip_no TEXT DEFAULT NULL;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL;
+      ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL;
+
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS driver_name TEXT DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS driver_id TEXT DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS waiting_charge NUMERIC(12,2) DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'UNBILLED';
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS payment_slip_no TEXT DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS received_amount NUMERIC(12,2) DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS deduction_notes TEXT DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL;
+      ALTER TABLE trip_hires ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL;
+
+      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_started_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_finished_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL;
+      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL;
+      ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL;
+
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_url TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_api_key TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_instance_name TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_enabled BOOLEAN DEFAULT FALSE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_enabled BOOLEAN DEFAULT TRUE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_email TEXT DEFAULT '';
+
+      CREATE TABLE IF NOT EXISTS client_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        bill_to TEXT NOT NULL,
+        ref_prefix TEXT NOT NULL DEFAULT 'H.F.Z',
+        default_from TEXT NOT NULL DEFAULT 'ADVANTIS FREE ZONE',
+        default_to TEXT NOT NULL DEFAULT '',
+        contact_email TEXT,
+        phone TEXT,
+        vat_reg_no TEXT,
+        is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS driver_batta_logs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        driver_id TEXT,
+        driver_name TEXT NOT NULL,
+        trip_date TEXT NOT NULL,
+        vehicle_no TEXT NOT NULL,
+        route TEXT NOT NULL DEFAULT '',
+        ref_no TEXT,
+        batta_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        advance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
     `);
   } catch (err) {
     console.warn("PostgreSQL constraint migration skipped/warning:", err);
