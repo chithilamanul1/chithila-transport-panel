@@ -53,6 +53,14 @@ export function SettingsView({
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [integrations, setIntegrations] = useState<Record<string, unknown>>({});
   const [submissionLogs, setSubmissionLogs] = useState<SubmissionLogRecord[]>([]);
+  const [usersList, setUsersList] = useState<any[]>([]);
+  const [newUserUsername, setNewUserUsername] = useState("");
+  const [newUserPin, setNewUserPin] = useState("");
+  const [newUserRole, setNewUserRole] = useState("GPS_VIEWER");
+  
+  useEffect(() => {
+    fetch("/api/users").then(r => r.json()).then(d => { if (d.ok) setUsersList(d.users || []) });
+  }, []);
   const [testEmailTo, setTestEmailTo] = useState("");
   const [testingEmail, setTestingEmail] = useState(false);
   const [testEmailResult, setTestEmailResult] = useState<{

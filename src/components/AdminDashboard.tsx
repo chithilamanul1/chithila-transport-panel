@@ -655,13 +655,13 @@ export function AdminDashboard({
               Driver Page
             </Link>
 
-            <Link
+            {user?.role !== "GPS_VIEWER" && (<Link
               href="/settings"
               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5"
             >
               <Settings className="w-3.5 h-3.5" />
               Settings
-            </Link>
+            </Link>)}
 
             <button
               type="button"

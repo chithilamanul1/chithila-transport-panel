@@ -90,6 +90,11 @@ export default function GpsFleetPanel() {
   const [historyPoints, setHistoryPoints] = useState<GpsHistoryPoint[]>([]);
   const [showGeofences, setShowGeofences] = useState<boolean>(true);
   const [showSetupModal, setShowSetupModal] = useState<boolean>(false);
+  const [showGeofenceModal, setShowGeofenceModal] = useState<boolean>(false);
+  const [newGeofenceName, setNewGeofenceName] = useState("");
+  const [newGeofenceLat, setNewGeofenceLat] = useState("");
+  const [newGeofenceLng, setNewGeofenceLng] = useState("");
+  const [newGeofenceRadius, setNewGeofenceRadius] = useState("1000");
   const [copiedWebhook, setCopiedWebhook] = useState<boolean>(false);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simTickCount, setSimTickCount] = useState<number>(0);
@@ -97,6 +102,14 @@ export default function GpsFleetPanel() {
   const [deviceAlerts, setDeviceAlerts] = useState<GpsDeviceAlert[]>([]);
   const [alertDismissed, setAlertDismissed] = useState<boolean>(false);
   const [sendingDiscord, setSendingDiscord] = useState<boolean>(false);
+  const [historyDate, setHistoryDate] = useState<string>("");
+  const [isPlaybackMode, setIsPlaybackMode] = useState<boolean>(false);
+  const [playbackIndex, setPlaybackIndex] = useState<number>(0);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [deviceMappings, setDeviceMappings] = useState<Array<{deviceId: string, vehicleNo: string, driverName?: string}>>([]);
+  const [newDeviceIdx, setNewDeviceIdx] = useState<string>("");
+  const [newVehiclePlate, setNewVehiclePlate] = useState<string>("");
+  const playbackTimerRef = useRef<any>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
@@ -175,7 +188,7 @@ export default function GpsFleetPanel() {
     };
 
     fetchHistory();
-  }, [selectedVehicleNo]);
+  }, [selectedVehicleNo, historyDate]);
 
   // 4. Initialize Leaflet Map (dynamically to prevent SSR issues)
   useEffect(() => {
@@ -249,102 +262,66 @@ export default function GpsFleetPanel() {
     });
   }, [mapLayer]);
 
-  // 5. Helper to create SVG truck marker with heading rotation and status color
+  // 5. Helper to create SVG truck marker (Quartix Style Lorry Icon)
   const createTruckIcon = (
     L: any,
     vehicle: GpsVehiclePosition,
     isSelected: boolean
   ) => {
     const isMoving = vehicle.status === "MOVING";
-    const isIdle = vehicle.status === "IDLE";
     const isOffline = vehicle.status === "OFFLINE";
-
-    const color = isMoving
-      ? "#10b981" // Emerald
-      : isIdle
-      ? "#f59e0b" // Amber
-      : isOffline
+    const color = isOffline
       ? "#64748b" // Slate
-      : "#3b82f6"; // Blue (Parked)
-
-    const isAks = vehicle.vehicle_no === "AK-89078";
-    const headingDeg = vehicle.heading || 0;
-
+      : isMoving
+      ? "#10b981" // Emerald
+      : vehicle.status === "IDLE"
+      ? "#f59e0b" // Amber
+      : "#ef4444"; // Red (Stopped/Parked)
+      
     const html = `
-      <div style="position: relative; display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); cursor: pointer;">
-        <!-- Pulsing ring for moving vehicles or selected device -->
-        ${
-          isMoving || isSelected
-            ? `<div style="position: absolute; width: 44px; height: 44px; border-radius: 9999px; background-color: ${color}; opacity: 0.25; animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; top: -6px;"></div>`
-            : ""
-        }
-        
-        <!-- Truck Marker Bubble -->
+      <div style="display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%;">
         <div style="
-          position: relative;
-          background: ${isSelected ? "#0f172a" : "white"};
-          border: 2.5px solid ${color};
-          border-radius: 12px;
-          padding: 4px 7px;
-          display: flex;
+          display: inline-flex;
           align-items: center;
-          gap: 5px;
-          box-shadow: 0 4px 14px rgba(0,0,0,0.18);
-          transition: all 0.2s ease;
-          ${isSelected ? "transform: scale(1.1); box-shadow: 0 0 0 3px #3b82f6;" : ""}
+          background-color: ${color};
+          color: white;
+          padding: 4px 8px;
+          border-radius: 6px;
+          font-weight: bold;
+          font-family: sans-serif;
+          font-size: 11px;
+          box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+          ${isSelected ? 'transform: scale(1.15); box-shadow: 0 0 0 2px white, 0 4px 8px rgba(0,0,0,0.3); z-index: 1000;' : ''}
+          transition: transform 0.2s;
+          border: 1px solid rgba(255,255,255,0.2);
+          white-space: nowrap;
         ">
-          <!-- Truck Icon -->
-          <div style="
-            width: 22px; 
-            height: 22px; 
-            background: ${color}; 
-            border-radius: 6px; 
-            display: flex; 
-            align-items: center; 
-            justify-content: center;
-          ">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="1" y="3" width="15" height="13"></rect>
-              <polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon>
-              <circle cx="5.5" cy="18.5" r="2.5"></circle>
-              <circle cx="18.5" cy="18.5" r="2.5"></circle>
-            </svg>
-          </div>
-
-          <div style="display: flex; flex-direction: column; line-height: 1.1;">
-            <div style="font-size: 11px; font-weight: 800; color: ${isSelected ? "#ffffff" : "#0f172a"}; font-family: monospace;">
-              ${vehicle.driver_name || vehicle.vehicle_no}
-            </div>
-            <div style="font-size: 8.5px; font-weight: 700; color: ${color};">
-              ${vehicle.vehicle_no} • ${vehicle.speed > 0 ? `${Math.round(vehicle.speed)} km/h` : vehicle.status}
-            </div>
-          </div>
-
-          ${
-            isAks
-              ? `<div style="background: #2563eb; color: white; font-size: 7px; font-weight: 900; padding: 1px 3px; border-radius: 4px; text-transform: uppercase;">AKS</div>`
-              : ""
-          }
+          <!-- Small Lorry SVG -->
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;">
+            <rect x="1" y="3" width="15" height="13"></rect>
+            <polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon>
+            <circle cx="5.5" cy="18.5" r="2.5"></circle>
+            <circle cx="18.5" cy="18.5" r="2.5"></circle>
+          </svg>
+          ${vehicle.vehicle_no}
         </div>
-
-        <!-- Pointer Pin Tip -->
+        <!-- Pointer arrow -->
         <div style="
-          width: 0; 
-          height: 0; 
-          border-left: 5px solid transparent;
-          border-right: 5px solid transparent;
-          border-top: 6px solid ${isSelected ? "#0f172a" : color};
-          margin-top: -1px;
+          width: 0; height: 0;
+          border-left: 6px solid transparent;
+          border-right: 6px solid transparent;
+          border-top: 6px solid ${color};
+          margin-top: 0px;
         "></div>
       </div>
     `;
 
     return L.divIcon({
       html,
-      className: "custom-truck-marker",
+      className: "custom-lorry-quartix-marker bg-transparent border-0",
       iconSize: [80, 40],
-      iconAnchor: [40, 36],
-      popupAnchor: [0, -36],
+      iconAnchor: [40, 40],
+      popupAnchor: [0, -40],
     });
   };
 
@@ -581,7 +558,7 @@ export default function GpsFleetPanel() {
   };
 
   return (
-    <div className="flex flex-col lg:space-y-4 max-lg:fixed max-lg:inset-0 max-lg:z-[100] max-lg:bg-slate-50 max-lg:h-[100dvh] max-lg:w-full max-lg:overflow-hidden">
+    <div className="flex flex-col h-full space-y-0 lg:space-y-4 fixed inset-0 z-[100] bg-slate-50 lg:static lg:h-auto lg:z-auto lg:overflow-visible">
       {/* Active Device Offline & Hardware Failure Alert Strip */}
       {deviceAlerts.length > 0 && !alertDismissed && (
         <div className="bg-rose-950/80 border border-rose-500/50 lg:rounded-2xl p-3.5 text-white flex items-center justify-between flex-wrap gap-3 shadow-lg max-lg:absolute max-lg:top-[160px] max-lg:left-4 max-lg:right-4 max-lg:z-40 max-lg:rounded-xl">
@@ -639,7 +616,7 @@ export default function GpsFleetPanel() {
       )}
 
       {/* Top Banner & KPI Strip */}
-      <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 shadow-xl max-lg:hidden">
+      <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 shadow-xl hidden lg:block">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-blue-600/30 border border-blue-500/50 rounded-xl text-blue-400">
@@ -723,12 +700,8 @@ export default function GpsFleetPanel() {
 
             <button
               type="button"
-              onClick={() => setShowGeofences(!showGeofences)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                showGeofences
-                  ? "bg-blue-600/30 border-blue-500/50 text-blue-300"
-                  : "bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200"
-              }`}
+              onClick={() => setShowGeofenceModal(true)}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md flex items-center gap-1.5 transition-all cursor-pointer"
             >
               <Shield className="w-3.5 h-3.5" />
               Geofences ({geofences.length})
@@ -823,11 +796,11 @@ export default function GpsFleetPanel() {
       </div>
 
       {/* Main Map & Vehicle Sidebar Workspace */}
-      <div className="relative grid grid-cols-1 lg:grid-cols-12 lg:gap-4 lg:min-h-[640px] max-lg:flex-1 max-lg:h-full max-lg:w-full">
+      <div className="relative flex-1 flex flex-col lg:grid lg:grid-cols-12 lg:gap-4 lg:min-h-[640px] h-full w-full">
         {/* Left Vehicle Directory Panel */}
-        <div className="lg:col-span-4 flex flex-col bg-white lg:border border-slate-200 lg:rounded-2xl shadow-sm overflow-hidden lg:h-[640px] max-lg:absolute max-lg:inset-x-0 max-lg:bottom-[60px] max-lg:h-[35vh] max-lg:z-30 max-lg:rounded-t-[32px] max-lg:shadow-[0_-8px_30px_rgba(0,0,0,0.12)]">
+        <div className="lg:col-span-4 flex flex-col bg-white lg:border border-slate-200 shadow-sm overflow-hidden h-[45vh] lg:h-[640px] absolute inset-x-0 bottom-0 z-30 rounded-t-[24px] lg:rounded-2xl lg:relative shadow-[0_-8px_30px_rgba(0,0,0,0.12)] lg:shadow-sm flex-shrink-0">
           {/* Search & Status Filters */}
-          <div className="p-3 lg:border-b border-slate-100 bg-white/95 backdrop-blur-xl lg:bg-slate-50/70 space-y-2 max-lg:fixed max-lg:top-0 max-lg:left-0 max-lg:right-0 max-lg:z-40 max-lg:pt-10 max-lg:pb-4 max-lg:px-4 max-lg:rounded-b-[32px] max-lg:shadow-[0_8px_30px_rgba(0,0,0,0.08)]">
+          <div className="p-3 lg:border-b border-slate-100 bg-white/95 backdrop-blur-xl lg:bg-slate-50/70 space-y-2 fixed top-0 left-0 right-0 z-40 pt-[calc(env(safe-area-inset-top)+1rem)] pb-4 px-4 rounded-b-[24px] shadow-sm lg:relative lg:pt-3 lg:pb-3 lg:rounded-none lg:shadow-none">
               {/* Mobile Top Toggle (Quartix Style) */}
               <div className="lg:hidden flex items-center justify-center mb-4">
                 <div className="flex bg-slate-100/80 backdrop-blur rounded-full p-1 border border-slate-200 w-3/4 max-w-xs mx-auto">
@@ -1157,7 +1130,7 @@ export default function GpsFleetPanel() {
       </div>
 
       {/* Geofence Hubs Overview Strip */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hidden lg:block">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Shield className="w-4 h-4 text-blue-600" />
@@ -1195,6 +1168,74 @@ export default function GpsFleetPanel() {
       </div>
 
       {/* AKS GPS Device Linking & Webhook Setup Modal */}
+      
+      {/* Geofence Manager Modal */}
+      {showGeofenceModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-emerald-100 text-emerald-700 rounded-xl">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    Geofence Manager
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Manage active geofences and set up WhatsApp alerts
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setShowGeofenceModal(false)} className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-2">
+                {geofences.map(gf => (
+                  <div key={gf.id} className="flex flex-col sm:flex-row sm:items-center justify-between bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
+                     <div>
+                       <div className="font-bold text-slate-800">{gf.name} <span className="text-[10px] bg-slate-200 px-1.5 py-0.5 rounded text-slate-600 ml-1">{gf.category}</span></div>
+                       <div className="text-slate-500 mt-0.5">{gf.latitude}, {gf.longitude} ({gf.radiusMeters}m)</div>
+                     </div>
+                     <button onClick={async () => {
+                       await fetch(`/api/gps/geofences?id=${gf.id}`, { method: "DELETE" });
+                       fetchFleet(true);
+                     }} className="text-rose-500 hover:text-rose-700 font-bold px-3 py-1 bg-rose-50 rounded mt-2 sm:mt-0">Delete</button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-3">
+                <h4 className="text-xs font-bold text-emerald-900">Add New Geofence</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input type="text" placeholder="Geofence Name" value={newGeofenceName} onChange={e => setNewGeofenceName(e.target.value)} className="p-2 text-xs rounded border border-emerald-200 w-full" />
+                  <input type="text" placeholder="Radius (meters)" value={newGeofenceRadius} onChange={e => setNewGeofenceRadius(e.target.value)} className="p-2 text-xs rounded border border-emerald-200 w-full" />
+                  <input type="text" placeholder="Latitude" value={newGeofenceLat} onChange={e => setNewGeofenceLat(e.target.value)} className="p-2 text-xs rounded border border-emerald-200 w-full" />
+                  <input type="text" placeholder="Longitude" value={newGeofenceLng} onChange={e => setNewGeofenceLng(e.target.value)} className="p-2 text-xs rounded border border-emerald-200 w-full" />
+                </div>
+                <button onClick={async () => {
+                  if (!newGeofenceName || !newGeofenceLat || !newGeofenceLng) return;
+                  await fetch("/api/gps/geofences", {
+                    method: "POST",
+                    headers: {"Content-Type":"application/json"},
+                    body: JSON.stringify({ name: newGeofenceName, latitude: Number(newGeofenceLat), longitude: Number(newGeofenceLng), radius: Number(newGeofenceRadius), type: "CUSTOM" })
+                  });
+                  setNewGeofenceName(""); setNewGeofenceLat(""); setNewGeofenceLng("");
+                  fetchFleet(true);
+                }} className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition">Save Geofence</button>
+              </div>
+            </div>
+            
+            <div className="flex justify-end pt-3 border-t border-slate-200">
+              <button onClick={() => setShowGeofenceModal(false)} className="px-4 py-2 text-xs font-bold rounded-xl bg-slate-900 text-white hover:bg-slate-800 transition-colors">Done</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showSetupModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 p-6 space-y-5">

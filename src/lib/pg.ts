@@ -204,6 +204,18 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_gps_history_vehicle_time ON gps_history_points (vehicle_no, recorded_at DESC)`,
 
+            // User-defined Geofences
+      `CREATE TABLE IF NOT EXISTS gps_geofences (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'FREE_ZONE',
+        latitude DOUBLE PRECISION NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        radius_meters INTEGER NOT NULL DEFAULT 1000,
+        description TEXT DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+
       // GPS Device Offline & Failure Alerts
       `CREATE TABLE IF NOT EXISTS gps_device_alerts (
         id TEXT PRIMARY KEY,

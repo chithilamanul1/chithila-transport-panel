@@ -3,7 +3,7 @@ import { getCompanySettings } from "@/lib/db";
 import {
   listGpsVehicles,
   parseDeviceMappings,
-  SRI_LANKA_GEOFENCES,
+  getGeofences,
   upsertGpsPosition,
 } from "@/lib/gps";
 
@@ -21,7 +21,7 @@ export async function GET() {
     return NextResponse.json({
       ok: true,
       vehicles,
-      geofences: SRI_LANKA_GEOFENCES,
+      geofences: await getGeofences(),
       settings: {
         aks_gps_enabled: settings?.aks_gps_enabled ?? true,
         aks_gps_api_url: settings?.aks_gps_api_url || "",

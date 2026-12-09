@@ -1,6 +1,7 @@
 import { getMongoDb } from "./mongo";
 import { getPgPool } from "./pg";
 import { getCompanySettings, listPORequests, listTripHires } from "./db";
+import { sendWhatsAppMessage } from "./notify";
 import type {
   AksDeviceMapping,
   GpsDeviceAlert,
@@ -9,6 +10,28 @@ import type {
   GpsVehiclePosition,
   GpsVehicleStatus,
 } from "./types";
+
+
+export async function getGeofences(): Promise<GpsGeofence[]> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(`SELECT id, name, type as category, latitude, longitude, radius_meters as radius, description FROM gps_geofences ORDER BY created_at ASC`);
+      if (res.rows.length > 0) {
+        return res.rows.map(r => ({
+          id: r.id,
+          name: r.name,
+          category: r.category,
+          latitude: r.latitude,
+          longitude: r.longitude,
+          radiusMeters: Number(r.radius),
+          description: r.description
+        }));
+      }
+    } catch {}
+  }
+  return SRI_LANKA_GEOFENCES;
+}
 
 export const SRI_LANKA_GEOFENCES: GpsGeofence[] = [
   {
@@ -185,19 +208,23 @@ export async function listGpsVehicles(): Promise<GpsVehiclePosition[]> {
 /**
  * Returns nearest Sri Lanka landmark name for coordinates
  */
-export function getNearestLandmark(lat: number, lon: number): string {
+export async function getNearestLandmark(lat: number, lon: number): Promise<string> {
   let closestName = "Sri Lanka Transit Corridor";
   let minDistance = Infinity;
 
-  for (const gf of SRI_LANKA_GEOFENCES) {
+  const geofences = await getGeofences();
+  for (const gf of geofences) {
     const d = Math.hypot(lat - gf.latitude, lon - gf.longitude);
+    const maxDegreeDist = (gf.radiusMeters || 1000) / 111000;
     if (d < minDistance) {
       minDistance = d;
-      closestName = `${gf.name} (${gf.category})`;
+      if (d < maxDegreeDist) {
+        closestName = `${gf.name} (${gf.category})`;
+      }
     }
   }
 
-  if (minDistance < 0.015) {
+  if (minDistance !== Infinity && minDistance < 0.015) {
     return closestName;
   }
   if (lat > 7.15 && lat < 7.22 && lon > 79.85 && lon < 79.92) {
@@ -224,7 +251,38 @@ export async function upsertGpsPosition(
   const ignition = Boolean(data.ignition ?? (speed > 0));
   const status: GpsVehicleStatus = !ignition ? "PARKED" : speed > 4 ? "MOVING" : "IDLE";
   const now = new Date().toISOString();
-  const address = data.address || getNearestLandmark(data.latitude, data.longitude);
+  
+  // Geofence WhatsApp Notification Logic
+  let oldAddress = "";
+  const pg = getPgPool();
+  if (pg) {
+     try {
+       const prevRes = await pg.query("SELECT address FROM gps_vehicle_positions WHERE vehicle_no = $1", [normPlate]);
+       if (prevRes.rows.length > 0) {
+          oldAddress = prevRes.rows[0].address || "";
+       }
+     } catch {}
+  }
+
+  const address = data.address || await getNearestLandmark(data.latitude, data.longitude);
+  
+  if (oldAddress && address && oldAddress !== address) {
+     try {
+       const settings = await getCompanySettings();
+       const toNumbers = settings?.whatsapp_notify_numbers ? settings.whatsapp_notify_numbers.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
+       if (toNumbers.length > 0) {
+          let msg = "";
+          // Detect Entry or Exit
+          if (address.includes("Sri Lanka Transit Corridor") || address.includes("Highway") || address.includes("Road")) {
+             msg = `🚚 Vehicle ${normPlate} has LEFT ${oldAddress} and is now moving/in transit.`;
+          } else {
+             msg = `📍 Vehicle ${normPlate} has ENTERED ${address}.`;
+          }
+          await sendWhatsAppMessage({ to: toNumbers, message: msg }).catch(() => {});
+       }
+     } catch {}
+  }
+
 
   const fullRecord: GpsVehiclePosition = {
     id: data.id || `gps-${normPlate}`,
@@ -266,7 +324,6 @@ export async function upsertGpsPosition(
   memoryHistory.set(normPlate, historyList);
 
   // 3. Persist to PostgreSQL if configured
-  const pg = getPgPool();
   if (pg) {
     try {
       await pg.query(
@@ -330,22 +387,35 @@ export async function upsertGpsPosition(
 /**
  * Returns historical route breadcrumbs for a lorry
  */
-export async function getGpsHistory(vehicleNo: string, limit = 100): Promise<GpsHistoryPoint[]> {
+export async function getGpsHistory(vehicleNo: string, limit = 100, targetDateStr?: string): Promise<GpsHistoryPoint[]> {
   const normPlate = vehicleNo.trim().toUpperCase();
   const pg = getPgPool();
 
   if (pg) {
     try {
-      const res = await pg.query<GpsHistoryPoint>(
-        `SELECT latitude, longitude, speed::float, heading::float, ignition, recorded_at
-         FROM gps_history_points
-         WHERE vehicle_no = $1
-         ORDER BY recorded_at DESC
-         LIMIT $2`,
-        [normPlate, limit]
-      );
-      if (res.rows.length > 0) {
+      if (targetDateStr) {
+        const startOfDay = new Date(`${targetDateStr}T00:00:00.000Z`);
+        const endOfDay = new Date(`${targetDateStr}T23:59:59.999Z`);
+        const res = await pg.query<GpsHistoryPoint>(
+          `SELECT latitude, longitude, speed::float, heading::float, ignition, recorded_at
+           FROM gps_history_points
+           WHERE vehicle_no = $1 AND recorded_at >= $2 AND recorded_at <= $3
+           ORDER BY recorded_at ASC`,
+          [normPlate, startOfDay.toISOString(), endOfDay.toISOString()]
+        );
         return res.rows;
+      } else {
+        const res = await pg.query<GpsHistoryPoint>(
+          `SELECT latitude, longitude, speed::float, heading::float, ignition, recorded_at
+           FROM gps_history_points
+           WHERE vehicle_no = $1
+           ORDER BY recorded_at DESC
+           LIMIT $2`,
+          [normPlate, limit]
+        );
+        if (res.rows.length > 0) {
+          return res.rows;
+        }
       }
     } catch {
       // Fallback to memory
