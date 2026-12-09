@@ -9,6 +9,8 @@ services:
     restart: always
     ports:
       - "8185:8185"
+      - "8186:8186"
     environment:
       - GPS_TCP_PORT=8185
+      - GPS_API_PORT=8186
       - GPS_WEBHOOK_URL=https://transport.seranex.lk/api/gps/webhook

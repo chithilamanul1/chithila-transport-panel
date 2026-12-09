@@ -10,6 +10,7 @@ import {
   Compass,
   BatteryCharging,
   Zap,
+  ZapOff,
   Radio,
   ExternalLink,
   Shield,
@@ -160,7 +161,7 @@ export default function GpsFleetPanel() {
     const fetchHistory = async () => {
       try {
         const res = await fetch(
-          `/api/gps/history?vehicleNo=${encodeURIComponent(selectedVehicleNo)}&limit=80`
+          `/api/gps/history?vehicleNo=${encodeURIComponent(selectedVehicleNo)}&limit=1000`
         );
         if (res.ok) {
           const data = await res.json();
@@ -292,29 +293,30 @@ export default function GpsFleetPanel() {
           transition: all 0.2s ease;
           ${isSelected ? "transform: scale(1.1); box-shadow: 0 0 0 3px #3b82f6;" : ""}
         ">
-          <!-- Heading direction arrow indicator -->
+          <!-- Truck Icon -->
           <div style="
-            width: 18px; 
-            height: 18px; 
+            width: 22px; 
+            height: 22px; 
             background: ${color}; 
-            border-radius: 9999px; 
+            border-radius: 6px; 
             display: flex; 
             align-items: center; 
             justify-content: center;
-            transform: rotate(${headingDeg}deg);
-            transition: transform 0.5s ease;
           ">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="12 2 19 21 12 17 5 21 12 2" fill="white"></polygon>
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="1" y="3" width="15" height="13"></rect>
+              <polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon>
+              <circle cx="5.5" cy="18.5" r="2.5"></circle>
+              <circle cx="18.5" cy="18.5" r="2.5"></circle>
             </svg>
           </div>
 
           <div style="display: flex; flex-direction: column; line-height: 1.1;">
-            <div style="font-size: 10px; font-weight: 800; color: ${isSelected ? "#ffffff" : "#0f172a"}; font-family: monospace;">
-              ${vehicle.vehicle_no}
+            <div style="font-size: 11px; font-weight: 800; color: ${isSelected ? "#ffffff" : "#0f172a"}; font-family: monospace;">
+              ${vehicle.driver_name || vehicle.vehicle_no}
             </div>
-            <div style="font-size: 8px; font-weight: 700; color: ${color};">
-              ${vehicle.speed > 0 ? `${Math.round(vehicle.speed)} km/h` : vehicle.status}
+            <div style="font-size: 8.5px; font-weight: 700; color: ${color};">
+              ${vehicle.vehicle_no} • ${vehicle.speed > 0 ? `${Math.round(vehicle.speed)} km/h` : vehicle.status}
             </div>
           </div>
 
@@ -491,6 +493,11 @@ export default function GpsFleetPanel() {
       }).addTo(map);
 
       routePolylineRef.current = polyline;
+      
+      // Auto-fit map to the historical route line
+      if (latlngs.length > 0) {
+        map.fitBounds(polyline.getBounds(), { padding: [40, 40], maxZoom: 15, duration: 1.5 });
+      }
     }
 
     drawHistory();
@@ -971,6 +978,45 @@ export default function GpsFleetPanel() {
                         Track <ChevronRight className="w-2.5 h-2.5" />
                       </span>
                     </div>
+
+                    {isSelected && (
+                      <div className="mt-3 pt-3 border-t border-slate-200/60 grid grid-cols-2 gap-2" onClick={e => e.stopPropagation()}>
+                        <button 
+                          className="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded border border-rose-200 text-[10px] font-bold flex items-center justify-center gap-1 transition-colors"
+                          onClick={async () => {
+                            try {
+                              const r = await fetch("/api/gps/command", {
+                                method: "POST",
+                                body: JSON.stringify({ deviceId: v.device_id, vehicleNo: v.vehicle_no, command: "CUT_ENGINE" })
+                              });
+                              const d = await r.json();
+                              alert(d.message || d.error);
+                            } catch (e) {
+                              alert("Failed to queue command");
+                            }
+                          }}
+                        >
+                          <ZapOff className="w-3 h-3" /> Cut Engine
+                        </button>
+                        <button 
+                          className="px-2 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded border border-emerald-200 text-[10px] font-bold flex items-center justify-center gap-1 transition-colors"
+                          onClick={async () => {
+                            try {
+                              const r = await fetch("/api/gps/command", {
+                                method: "POST",
+                                body: JSON.stringify({ deviceId: v.device_id, vehicleNo: v.vehicle_no, command: "RESTORE_ENGINE" })
+                              });
+                              const d = await r.json();
+                              alert(d.message || d.error);
+                            } catch (e) {
+                              alert("Failed to queue command");
+                            }
+                          }}
+                        >
+                          <Zap className="w-3 h-3" /> Restore Engine
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })

@@ -216,11 +216,8 @@ export async function listGpsVehicles(): Promise<GpsVehiclePosition[]> {
     }
   }
 
-  // If no DB vehicles yet or simulation is active and few records, seed initial realistic fleet
+  // Removed fake seeds: return actual DB data or empty if none.
   if (vehicles.length === 0) {
-    if (memoryPositions.size === 0) {
-      seedDefaultFleet();
-    }
     vehicles = Array.from(memoryPositions.values());
   }
 
