@@ -26,7 +26,7 @@ export function getDocTypeLabel(docType: DocType, customLabel?: string | null): 
   return DOC_TYPES.find((d) => d.value === docType)?.label ?? docType;
 }
 
-export type UserRole = "ADMIN" | "DRIVER";
+export type UserRole = "ADMIN" | "DRIVER" | "GPS_VIEWER";
 export type MailProvider = "gmail" | "titan" | "demo" | "manual";
 export type POStatus = "PENDING" | "DOCS_STAGED" | "SUBMITTED" | "ERROR";
 export type PaymentStatus = "UNBILLED" | "INVOICED" | "PAID";
