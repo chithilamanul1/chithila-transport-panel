@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  gps-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gps
+    container_name: chithila-gps-gateway
+    restart: always
+    ports:
+      - "8185:8185"
+    environment:
+      - GPS_TCP_PORT=8185
+      - GPS_WEBHOOK_URL=https://transport.seranex.lk/api/gps/webhook

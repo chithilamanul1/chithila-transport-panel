@@ -132,6 +132,14 @@ const SIMULATION_CORRIDORS: Record<
       { lat: 6.9497, lon: 79.8524, speed: 0, heading: 180, ignition: false }, // Colombo Port
     ],
   },
+  "AK-89078": {
+    driver: "Chithila Fleet",
+    waypoints: [
+      { lat: 7.101593, lon: 79.888493, speed: 0, heading: 225, ignition: false }, // Seeduwa / Muthuwadiya
+      { lat: 7.1278, lon: 79.8845, speed: 28, heading: 350, ignition: true }, // Seeduwa HQ
+      { lat: 7.1818, lon: 79.8885, speed: 45, heading: 10, ignition: true }, // Advantis FZ
+    ],
+  },
 };
 
 // In-memory cache for fast polling fallback
@@ -139,17 +147,33 @@ let memoryPositions: Map<string, GpsVehiclePosition> = new Map();
 let memoryHistory: Map<string, GpsHistoryPoint[]> = new Map();
 let simStepIndex = 0;
 
+export const DEFAULT_BUILTIN_MAPPINGS: AksDeviceMapping[] = [
+  { device_id: "9210089078", vehicle_no: "AK-89078", driver_name: "Chithila Fleet" },
+  { device_id: "9210089849", vehicle_no: "AK-89078", driver_name: "Chithila Fleet" },
+  { device_id: "AK-89078", vehicle_no: "AK-89078", driver_name: "Chithila Fleet" },
+];
+
 /**
  * Parses AKS GPS device mappings from settings JSON string
  */
 export function parseDeviceMappings(raw?: string): AksDeviceMapping[] {
-  if (!raw?.trim()) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  let list: AksDeviceMapping[] = [];
+  if (raw?.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      // ignore
+    }
   }
+  // Merge with built-in mappings so AK-89078 & ST-901 / GT23 device IDs work seamlessly out of the box
+  const merged = [...list];
+  for (const def of DEFAULT_BUILTIN_MAPPINGS) {
+    if (!merged.some((m) => m.device_id.trim().toLowerCase() === def.device_id.toLowerCase())) {
+      merged.push(def);
+    }
+  }
+  return merged;
 }
 
 /**

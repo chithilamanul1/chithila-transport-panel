@@ -1,0 +1,7 @@
+FROM node:20-alpine
+WORKDIR /app
+COPY scripts/st901-gateway.js ./gateway.js
+ENV GPS_TCP_PORT=8185
+ENV GPS_WEBHOOK_URL=https://transport.seranex.lk/api/gps/webhook
+EXPOSE 8185
+CMD ["node", "gateway.js"]

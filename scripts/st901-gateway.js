@@ -1,32 +1,81 @@
 /**
- * AKSH / SinoTrack ST-901 GPS TCP Gateway Server
- * -------------------------------------------------------------
- * Listens on TCP port 5013 (or PORT env) for raw H02/SinoTrack telemetry
- * from ST-901 trackers (e.g. device AK-89078 / ID: 9210089078).
- * Decodes coordinates, speed, heading, and ignition, then forwards to
- * the Chithila Transport Webhook at /api/gps/webhook.
+ * AKSH / SinoTrack / GT23 / Aika168 GPS TCP Gateway Server
+ * ----------------------------------------------------------------------
+ * Supports both:
+ * 1. GT06 / GT23 / Concox Binary Protocol (Port 8185 - used by Aika168)
+ * 2. H02 / SinoTrack ASCII Protocol (*HQ,ID,V1...#)
  *
- * Run standalone: node scripts/st901-gateway.js
- * Or run via Dokploy as a Docker Compose service.
+ * Handles Login ACK (0x01) and Heartbeat ACK (0x13) to keep device online.
+ * Decodes coordinates, speed (km/h), heading, and ACC ignition, then
+ * forwards to the Chithila Transport Webhook at /api/gps/webhook.
  */
 
 const net = require("net");
 
-const TCP_PORT = parseInt(process.env.GPS_TCP_PORT || "5013", 10);
+const TCP_PORT = parseInt(process.env.GPS_TCP_PORT || "8185", 10);
 const WEBHOOK_URL =
   process.env.GPS_WEBHOOK_URL || "https://transport.seranex.lk/api/gps/webhook";
 
 /**
- * Converts NMEA degrees-minutes (ddmm.mmmm or dddmm.mmmm) to decimal degrees
+ * Converts BCD bytes to terminal ID string
+ */
+function bcdToString(buffer, start, length) {
+  let str = "";
+  for (let i = start; i < start + length; i++) {
+    const byte = buffer[i];
+    str += ((byte >> 4) & 0x0f).toString(16);
+    str += (byte & 0x0f).toString(16);
+  }
+  return str.replace(/^0+/, ""); // strip leading zeros if any
+}
+
+/**
+ * Calculates standard CRC-ITU / X.25 checksum for GT06 ACK response
+ */
+function crc16(buffer, start, length) {
+  let crc = 0xffff;
+  for (let i = start; i < start + length; i++) {
+    crc ^= buffer[i];
+    for (let j = 0; j < 8; j++) {
+      if (crc & 0x0001) {
+        crc = (crc >> 1) ^ 0x8408;
+      } else {
+        crc = crc >> 1;
+      }
+    }
+  }
+  return (~crc) & 0xffff;
+}
+
+/**
+ * Builds GT06 ACK packet for Login (0x01) or Heartbeat (0x13)
+ */
+function buildGt06Ack(protocolNo, serialNo) {
+  const buf = Buffer.alloc(10);
+  buf[0] = 0x78;
+  buf[1] = 0x78;
+  buf[2] = 0x05; // Length
+  buf[3] = protocolNo;
+  buf[4] = (serialNo >> 8) & 0xff;
+  buf[5] = serialNo & 0xff;
+
+  const crc = crc16(buf, 2, 4);
+  buf[6] = (crc >> 8) & 0xff;
+  buf[7] = crc & 0xff;
+  buf[8] = 0x0d;
+  buf[9] = 0x0a;
+  return buf;
+}
+
+/**
+ * Converts NMEA degrees-minutes to decimal degrees (H02 ASCII)
  */
 function parseCoordinate(raw, direction) {
   if (!raw) return 0;
   const num = parseFloat(raw);
   if (isNaN(num)) return 0;
 
-  // Degrees are first 2 digits for Lat, first 3 digits for Lon
   const isLon = direction === "E" || direction === "W";
-  const degDigits = isLon ? 3 : 2;
   const deg = Math.floor(num / 100);
   const min = num - deg * 100;
 
@@ -38,8 +87,86 @@ function parseCoordinate(raw, direction) {
 }
 
 /**
- * Decodes standard H02 / SinoTrack ST-901 ASCII packet:
- * Format: *HQ,9210089078,V1,121443,A,0707.8955,N,07953.3095,E,000.0,000,091226,FFFFFBFF#
+ * Decodes GT06 binary packet (Aika168 standard port 8185)
+ */
+function parseGt06Packet(buffer, sessionState) {
+  if (buffer.length < 5 || buffer[0] !== 0x78 || buffer[1] !== 0x78) {
+    return null;
+  }
+
+  const length = buffer[2];
+  const protocol = buffer[3];
+
+  // 1. Login Packet (0x01)
+  if (protocol === 0x01 && buffer.length >= 12) {
+    const imei = bcdToString(buffer, 4, 8);
+    const serialNo = buffer.readUInt16BE(12);
+    sessionState.deviceId = imei;
+
+    return {
+      type: "LOGIN",
+      protocol,
+      serialNo,
+      deviceId: imei,
+    };
+  }
+
+  // 2. GPS Location Packet (0x12 or 0x22)
+  if ((protocol === 0x12 || protocol === 0x22) && buffer.length >= 22) {
+    const year = 2000 + buffer[4];
+    const month = buffer[5];
+    const day = buffer[6];
+    const hour = buffer[7];
+    const minute = buffer[8];
+    const second = buffer[9];
+
+    const satellites = buffer[10] & 0x0f;
+    const latInt = buffer.readUInt32BE(11);
+    const lonInt = buffer.readUInt32BE(15);
+
+    let latitude = parseFloat((latInt / 1800000.0).toFixed(6));
+    let longitude = parseFloat((lonInt / 1800000.0).toFixed(6));
+
+    const speedKmh = buffer[19];
+    const courseStatus = buffer.readUInt16BE(20);
+    const heading = courseStatus & 0x03ff;
+
+    // Flags: bit 10: 1=East, 0=West; bit 11: 1=North, 0=South
+    if ((courseStatus & 0x0400) === 0) latitude = -latitude;
+    if ((courseStatus & 0x0800) === 0) longitude = -longitude;
+
+    // ACC status bit (bit 13 or ignition indicator)
+    const ignition = (courseStatus & 0x2000) !== 0 || speedKmh > 0;
+
+    return {
+      type: "LOCATION",
+      deviceId: sessionState.deviceId || "9210089849",
+      latitude,
+      longitude,
+      speed: speedKmh,
+      heading,
+      ignition,
+      satellites,
+      timestamp: `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}Z`,
+    };
+  }
+
+  // 3. Heartbeat / Status packet (0x13)
+  if (protocol === 0x13 && buffer.length >= 10) {
+    const serialNo = buffer.readUInt16BE(buffer.length - 4);
+    return {
+      type: "HEARTBEAT",
+      protocol,
+      serialNo,
+      deviceId: sessionState.deviceId,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Decodes H02 ASCII packet (*HQ,9210089849,V1...)
  */
 function parseH02Packet(raw) {
   const str = raw.trim();
@@ -47,38 +174,23 @@ function parseH02Packet(raw) {
     return null;
   }
 
-  // Remove leading * and trailing #
   const cleaned = str.replace(/^\*/, "").replace(/#$/, "");
   const parts = cleaned.split(",");
-
   if (parts.length < 11) return null;
 
-  const deviceId = parts[1]; // e.g. 9210089078
-  const type = parts[2]; // e.g. V1
-  const timeStr = parts[3]; // HHMMSS
-  const validFlag = parts[4]; // A = Valid GPS, V = Invalid / LBS fallback
-
-  const latRaw = parts[5];
-  const latDir = parts[6];
-  const lonRaw = parts[7];
-  const lonDir = parts[8];
-
-  const speedKnots = parseFloat(parts[9] || "0");
-  const speedKmh = Math.round(speedKnots * 1.852); // Convert knots to km/h
+  const deviceId = parts[1];
+  const timeStr = parts[3];
+  const validFlag = parts[4];
+  const latitude = parseCoordinate(parts[5], parts[6]);
+  const longitude = parseCoordinate(parts[7], parts[8]);
+  const speedKmh = Math.round(parseFloat(parts[9] || "0") * 1.852);
   const heading = parseInt(parts[10] || "0", 10);
-  const dateStr = parts[11]; // DDMMYY
-  const statusHex = parts[12] || "";
+  const dateStr = parts[11];
 
-  const latitude = parseCoordinate(latRaw, latDir);
-  const longitude = parseCoordinate(lonRaw, lonDir);
-
-  // Status word parsing: check ACC bit
-  // In H02, vehicle status has ACC ON/OFF flag
   let ignition = speedKmh > 0;
-  if (statusHex) {
+  if (parts[12]) {
     try {
-      const statusInt = parseInt(statusHex, 16);
-      // Bit 1 in status word represents ACC ignition state in ST-901
+      const statusInt = parseInt(parts[12], 16);
       ignition = (statusInt & 0x02) !== 0 || speedKmh > 0;
     } catch (e) {
       ignition = speedKmh > 0;
@@ -86,6 +198,7 @@ function parseH02Packet(raw) {
   }
 
   return {
+    type: "LOCATION",
     deviceId,
     latitude,
     longitude,
@@ -93,7 +206,6 @@ function parseH02Packet(raw) {
     heading,
     ignition,
     valid: validFlag === "A",
-    rawTime: `${dateStr} ${timeStr}`,
   };
 }
 
@@ -109,7 +221,7 @@ async function forwardToWebhook(data) {
       speed: data.speed,
       heading: data.heading,
       ignition: data.ignition,
-      source: "st901_tcp_gateway",
+      source: "aika_gt06_gateway",
     };
 
     const res = await fetch(WEBHOOK_URL, {
@@ -120,48 +232,66 @@ async function forwardToWebhook(data) {
 
     if (res.ok) {
       const json = await res.json();
-      console.log(`[ST-901 Gateway] Telemetry forwarded for ${data.deviceId}:`, json.status);
-    } else {
-      console.warn(`[ST-901 Gateway] Webhook returned status ${res.status}`);
+      console.log(`[GPS Gateway] Telemetry forwarded for ${data.deviceId}:`, json.status);
     }
   } catch (err) {
-    console.error("[ST-901 Gateway] Error forwarding to webhook:", err.message);
+    console.error("[GPS Gateway] Webhook error:", err.message);
   }
 }
 
-// Create TCP Listener
+// TCP Server
 const server = net.createServer((socket) => {
   const clientAddr = `${socket.remoteAddress}:${socket.remotePort}`;
-  console.log(`[ST-901 Gateway] Device connected: ${clientAddr}`);
+  const sessionState = { deviceId: null };
+  console.log(`[GPS Gateway] Device connected: ${clientAddr}`);
 
   socket.on("data", async (chunk) => {
+    // 1. Check if GT06 binary packet (0x78 0x78)
+    if (chunk.length >= 2 && chunk[0] === 0x78 && chunk[1] === 0x78) {
+      const parsed = parseGt06Packet(chunk, sessionState);
+      if (parsed) {
+        if (parsed.type === "LOGIN") {
+          console.log(`[GPS Gateway] GT06 Login from device ID: ${parsed.deviceId}`);
+          const ack = buildGt06Ack(0x01, parsed.serialNo);
+          socket.write(ack);
+        } else if (parsed.type === "HEARTBEAT") {
+          const ack = buildGt06Ack(0x13, parsed.serialNo);
+          socket.write(ack);
+        } else if (parsed.type === "LOCATION") {
+          console.log(
+            `[GPS Gateway] Location fix for ${parsed.deviceId} | Lat: ${parsed.latitude}, Lon: ${parsed.longitude} | Speed: ${parsed.speed} km/h`
+          );
+          await forwardToWebhook(parsed);
+        }
+      }
+      return;
+    }
+
+    // 2. Check if H02 ASCII packet (*HQ...)
     const rawText = chunk.toString("utf8");
-    console.log(`[ST-901 Gateway] Raw RX (${clientAddr}):`, rawText.trim());
-
-    const parsed = parseH02Packet(rawText);
-    if (parsed) {
-      console.log(
-        `[ST-901 Gateway] Parsed ID: ${parsed.deviceId} | Lat: ${parsed.latitude}, Lon: ${parsed.longitude} | Speed: ${parsed.speed} km/h | Acc: ${parsed.ignition}`
-      );
-      await forwardToWebhook(parsed);
-
-      // Optional response for ST-901 link confirmation
-      // socket.write("*HQ,ACK#");
+    if (rawText.startsWith("*")) {
+      const parsed = parseH02Packet(rawText);
+      if (parsed && parsed.latitude && parsed.longitude) {
+        console.log(
+          `[GPS Gateway] H02 fix for ${parsed.deviceId} | Lat: ${parsed.latitude}, Lon: ${parsed.longitude}`
+        );
+        await forwardToWebhook(parsed);
+      }
     }
   });
 
   socket.on("error", (err) => {
-    console.warn(`[ST-901 Gateway] Socket error (${clientAddr}):`, err.message);
+    console.warn(`[GPS Gateway] Socket error (${clientAddr}):`, err.message);
   });
 
   socket.on("close", () => {
-    console.log(`[ST-901 Gateway] Device disconnected: ${clientAddr}`);
+    console.log(`[GPS Gateway] Device disconnected: ${clientAddr}`);
   });
 });
 
 server.listen(TCP_PORT, "0.0.0.0", () => {
   console.log(`=======================================================`);
-  console.log(`🛰️  AKSH / SinoTrack ST-901 GPS Gateway Active`);
+  console.log(`🛰️  GT23 / SinoTrack / Aika168 GPS Gateway Active`);
   console.log(`👉  Listening on TCP 0.0.0.0:${TCP_PORT}`);
   console.log(`👉  Target Webhook: ${WEBHOOK_URL}`);
   console.log(`=======================================================`);
