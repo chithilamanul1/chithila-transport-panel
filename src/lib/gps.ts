@@ -180,37 +180,7 @@ export async function listGpsVehicles(): Promise<GpsVehiclePosition[]> {
 /**
  * Seeds default realistic transport fleet positions along Sri Lanka routes
  */
-function seedDefaultFleet() {
-  const now = new Date().toISOString();
-  const plates = Object.keys(SIMULATION_CORRIDORS);
 
-  plates.forEach((plate, i) => {
-    const corr = SIMULATION_CORRIDORS[plate];
-    const pt = corr.waypoints[0];
-    const status: GpsVehicleStatus = !pt.ignition ? "PARKED" : pt.speed > 5 ? "MOVING" : "IDLE";
-
-    const pos: GpsVehiclePosition = {
-      id: `gps-seed-${i + 1}`,
-      vehicle_no: plate,
-      device_id: `AKS-${868000000000000 + (i + 1) * 1234}`,
-      driver_name: corr.driver,
-      latitude: pt.lat,
-      longitude: pt.lon,
-      speed: pt.speed,
-      heading: pt.heading,
-      altitude: 12,
-      ignition: pt.ignition,
-      battery: 98 - i * 4,
-      satellites: 14 + (i % 5),
-      address: getNearestLandmark(pt.lat, pt.lon),
-      status,
-      odometer: 142000 + i * 18500,
-      last_update: now,
-      metadata: { source: "seed_simulation" },
-    };
-    memoryPositions.set(plate, pos);
-  });
-}
 
 /**
  * Returns nearest Sri Lanka landmark name for coordinates
@@ -693,29 +663,4 @@ export async function resolveDeviceAlert(alertId: string): Promise<boolean> {
 /**
  * Advances the simulation by 1 step for demo / offline vehicles
  */
-export async function advanceSimulationStep(): Promise<GpsVehiclePosition[]> {
-  simStepIndex++;
-  const plates = Object.keys(SIMULATION_CORRIDORS);
-  const updated: GpsVehiclePosition[] = [];
 
-  for (const plate of plates) {
-    const corr = SIMULATION_CORRIDORS[plate];
-    const totalWp = corr.waypoints.length;
-    const ptIndex = (simStepIndex + plates.indexOf(plate) * 2) % totalWp;
-    const pt = corr.waypoints[ptIndex];
-
-    const pos = await upsertGpsPosition({
-      vehicle_no: plate,
-      driver_name: corr.driver,
-      latitude: pt.lat,
-      longitude: pt.lon,
-      speed: pt.speed,
-      heading: pt.heading,
-      ignition: pt.ignition,
-      metadata: { source: "live_simulation", step: simStepIndex },
-    });
-    updated.push(pos);
-  }
-
-  return updated;
-}
