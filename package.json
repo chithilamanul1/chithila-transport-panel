@@ -13,11 +13,13 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
+    "@types/leaflet": "^1.9.23",
     "cheerio": "^1.0.0",
     "clsx": "^2.1.1",
     "googleapis": "^144.0.0",
     "imapflow": "^1.0.174",
     "jszip": "^3.10.1",
+    "leaflet": "^1.9.4",
     "lucide-react": "^0.469.0",
     "mailparser": "^3.7.2",
     "mongodb": "^7.9.1",

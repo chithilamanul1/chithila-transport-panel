@@ -13,15 +13,19 @@ import {
   Key,
   Link2,
   Mail,
+  Copy,
   MessageSquare,
+  Navigation,
   Phone,
   QrCode,
+  Radio,
   RefreshCw,
   Save,
   Send,
   Server,
   Smartphone,
   Sparkles,
+  Truck,
   Unlink,
 } from "lucide-react";
 import Link from "next/link";
@@ -77,6 +81,7 @@ export function SettingsView({
   const [evoTestPhone, setEvoTestPhone] = useState("0775220563");
   const [evoTestingMsg, setEvoTestingMsg] = useState(false);
   const [evoTestResult, setEvoTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copiedGpsWebhook, setCopiedGpsWebhook] = useState(false);
   const [evoWebhookResult, setEvoWebhookResult] = useState<string | null>(null);
 
   async function persistSettings(customSettings?: CompanySettings) {
@@ -1070,6 +1075,103 @@ export function SettingsView({
                   Comma-separated numbers that receive instant WhatsApp messages (with PO number,
                   requested date/time, and dashboard link) whenever a new PO email arrives.
                 </p>
+              </div>
+
+              {/* AKS GPS Fleet Tracking & Device Linking Card */}
+              <div className="pt-4 border-t border-slate-200 space-y-3 bg-slate-50/60 p-4 rounded-xl border border-slate-200">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 bg-blue-100 text-blue-700 rounded-lg">
+                      <Radio className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900">
+                        🛰️ AKS Hardware GPS &amp; Fleet Live Tracking
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Connect device AK-89078 and live trackers directly to your portal map
+                      </p>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-blue-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.aks_gps_enabled ?? true}
+                      onChange={(e) =>
+                        setSettings({ ...settings, aks_gps_enabled: e.target.checked })
+                      }
+                      className="rounded text-blue-600 focus:ring-blue-500"
+                    />
+                    Enable Live GPS
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Inbound GPS Telemetry Webhook URL
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value="https://transport.seranex.lk/api/gps/webhook"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-[11px] font-mono bg-white text-slate-800"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText("https://transport.seranex.lk/api/gps/webhook");
+                          setCopiedGpsWebhook(true);
+                          setTimeout(() => setCopiedGpsWebhook(false), 3000);
+                        }}
+                        className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                      >
+                        {copiedGpsWebhook ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedGpsWebhook ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Target forwarder endpoint for your AKS GPS portal or GT06/Aika HTTP tracker push.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Primary GPS Device Target Name
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.aks_gps_account || "AK-89078"}
+                      onChange={(e) =>
+                        setSettings({ ...settings, aks_gps_account: e.target.value })
+                      }
+                      placeholder="AK-89078"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Matches the Target Name in your GPS web portal (ID: 9210089078, SIM: 0781874171).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between flex-wrap gap-2 text-xs">
+                  <label className="flex items-center gap-1.5 text-slate-700 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={settings.gps_simulation_enabled ?? false}
+                      onChange={(e) =>
+                        setSettings({ ...settings, gps_simulation_enabled: e.target.checked })
+                      }
+                      className="rounded text-blue-600 focus:ring-blue-500"
+                    />
+                    Transit Route Simulation (shows animated movement between FTZ, Port &amp; Seeduwa when idle)
+                  </label>
+                  <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                    Muthuwadiya Seeduwa HQ Zone Mapped
+                  </span>
+                </div>
               </div>
 
               {/* Automatic Weekly Email Backup Settings */}

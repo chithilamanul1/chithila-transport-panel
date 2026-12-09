@@ -276,7 +276,65 @@ export interface CompanySettings {
   evolution_enabled?: boolean;
   weekly_backup_enabled?: boolean;
   weekly_backup_email?: string;
+  aks_gps_enabled?: boolean;
+  aks_gps_api_url?: string;
+  aks_gps_api_key?: string;
+  aks_gps_account?: string;
+  aks_gps_device_mappings?: string;
+  gps_simulation_enabled?: boolean;
   updated_at: string;
+}
+
+export type GpsVehicleStatus = "MOVING" | "IDLE" | "PARKED" | "OFFLINE";
+
+export interface AksDeviceMapping {
+  vehicle_no: string;
+  device_id: string; // IMEI or device identifier
+  driver_name?: string;
+  device_name?: string;
+}
+
+export interface GpsVehiclePosition {
+  id: string;
+  vehicle_no: string;
+  device_id: string;
+  driver_name: string | null;
+  latitude: number;
+  longitude: number;
+  speed: number; // km/h
+  heading: number; // 0-360 degrees
+  altitude?: number;
+  ignition: boolean;
+  battery: number; // 0-100%
+  satellites?: number;
+  address?: string | null;
+  status: GpsVehicleStatus;
+  odometer?: number;
+  last_update: string;
+  active_ref_no?: string | null;
+  active_po_number?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface GpsHistoryPoint {
+  id?: string;
+  vehicle_no: string;
+  latitude: number;
+  longitude: number;
+  speed: number;
+  heading: number;
+  ignition: boolean;
+  recorded_at: string;
+}
+
+export interface GpsGeofence {
+  id: string;
+  name: string;
+  category: "PORT" | "FREE_ZONE" | "WAREHOUSE" | "TERMINAL" | "OFFICE";
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  description: string;
 }
 
 export interface WhatsAppMessageLog {

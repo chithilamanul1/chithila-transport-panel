@@ -124,6 +124,12 @@ const DEFAULT_SETTINGS: CompanySettings = {
   evolution_enabled: process.env.EVOLUTION_ENABLED === "true" || false,
   weekly_backup_enabled: true,
   weekly_backup_email: "",
+  aks_gps_enabled: false,
+  aks_gps_api_url: "",
+  aks_gps_api_key: "",
+  aks_gps_account: "",
+  aks_gps_device_mappings: "[]",
+  gps_simulation_enabled: true,
   updated_at: new Date().toISOString(),
 };
 
@@ -1908,6 +1914,12 @@ export async function updateCompanySettings(
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_enabled BOOLEAN DEFAULT FALSE;
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_enabled BOOLEAN DEFAULT TRUE;
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_email TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_enabled BOOLEAN DEFAULT FALSE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_api_url TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_api_key TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_account TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_device_mappings TEXT DEFAULT '[]';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS gps_simulation_enabled BOOLEAN DEFAULT TRUE;
     `).catch((err) => {
       console.warn("Self-healing ALTER TABLE company_settings warning:", err instanceof Error ? err.message : err);
     });
@@ -1917,8 +1929,9 @@ export async function updateCompanySettings(
         company_email, titan_email, website_url, office_address, logo_url, accent_color, include_doc_list_in_email,
         ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, book_001_018_imported,
         evolution_api_url, evolution_api_key, evolution_instance_name, evolution_enabled, weekly_backup_enabled, weekly_backup_email,
+        aks_gps_enabled, aks_gps_api_url, aks_gps_api_key, aks_gps_account, aks_gps_device_mappings, gps_simulation_enabled,
         updated_at)
-       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
        ON CONFLICT (id) DO UPDATE SET
          company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
          phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
@@ -1935,6 +1948,12 @@ export async function updateCompanySettings(
          evolution_enabled=EXCLUDED.evolution_enabled,
          weekly_backup_enabled=EXCLUDED.weekly_backup_enabled,
          weekly_backup_email=EXCLUDED.weekly_backup_email,
+         aks_gps_enabled=EXCLUDED.aks_gps_enabled,
+         aks_gps_api_url=EXCLUDED.aks_gps_api_url,
+         aks_gps_api_key=EXCLUDED.aks_gps_api_key,
+         aks_gps_account=EXCLUDED.aks_gps_account,
+         aks_gps_device_mappings=EXCLUDED.aks_gps_device_mappings,
+         gps_simulation_enabled=EXCLUDED.gps_simulation_enabled,
          updated_at=EXCLUDED.updated_at
        RETURNING *`,
       [
@@ -1962,6 +1981,12 @@ export async function updateCompanySettings(
         Boolean(merged.evolution_enabled),
         merged.weekly_backup_enabled !== false,
         merged.weekly_backup_email || "",
+        Boolean(merged.aks_gps_enabled),
+        merged.aks_gps_api_url || "",
+        merged.aks_gps_api_key || "",
+        merged.aks_gps_account || "",
+        merged.aks_gps_device_mappings || "[]",
+        merged.gps_simulation_enabled !== false,
         merged.updated_at,
       ]
     );

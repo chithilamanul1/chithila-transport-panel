@@ -17,6 +17,7 @@ import {
   Filter,
   LogOut,
   Mail,
+  Navigation,
   PlusCircle,
   RefreshCw,
   Search,
@@ -48,6 +49,7 @@ import { ZipPreviewModal } from "./ZipPreviewModal";
 import { DigitalBookView } from "./DigitalBookView";
 import { TrashBinModal } from "./TrashBinModal";
 import { StatementModal } from "./StatementModal";
+import GpsFleetPanel from "./GpsFleetPanel";
 
 function playPoPingChime() {
   if (typeof window === "undefined") return;
@@ -116,7 +118,7 @@ export function AdminDashboard({
 }) {
   const router = useRouter();
   const [section, setSection] = useState<
-    "DISPATCH" | "HIRES" | "MONTHLY" | "DRIVERS" | "WHATSAPP"
+    "DISPATCH" | "HIRES" | "MONTHLY" | "DRIVERS" | "WHATSAPP" | "GPS"
   >("DISPATCH");
   const [poTab, setPoTab] = useState<"OPEN" | "DOCS_STAGED" | "SUBMITTED">("OPEN");
   const [search, setSearch] = useState("");
@@ -734,6 +736,22 @@ export function AdminDashboard({
             <Bot className="w-3.5 h-3.5 text-emerald-400" />
             WhatsApp &amp; QR
           </button>
+          <button
+            type="button"
+            onClick={() => setSection("GPS")}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              section === "GPS"
+                ? "border-blue-500 text-white"
+                : "border-transparent text-slate-400 hover:text-white"
+            }`}
+          >
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+            </span>
+            <Navigation className="w-3.5 h-3.5 text-blue-400" />
+            Live GPS Fleet
+          </button>
 
           <div className="flex-1" />
 
@@ -835,7 +853,9 @@ export function AdminDashboard({
           </div>
         )}
 
-        {section === "HIRES" ? (
+        {section === "GPS" ? (
+          <GpsFleetPanel />
+        ) : section === "HIRES" ? (
           <HiresPanel
             pos={pos}
             onOpenPoModal={(po) => setSelectedPo(po)}

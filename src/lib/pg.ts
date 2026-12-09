@@ -40,6 +40,12 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS evolution_enabled BOOLEAN DEFAULT FALSE`,
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_enabled BOOLEAN DEFAULT TRUE`,
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS weekly_backup_email TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_enabled BOOLEAN DEFAULT FALSE`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_api_url TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_api_key TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_account TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_device_mappings TEXT DEFAULT '[]'`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS gps_simulation_enabled BOOLEAN DEFAULT TRUE`,
       `UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19`,
 
       // PO requests columns
@@ -156,7 +162,43 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS trip_finished_at TIMESTAMPTZ DEFAULT NULL`,
       `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS waiting_hours NUMERIC(6,2) DEFAULT NULL`,
       `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS batta_amount NUMERIC(12,2) DEFAULT NULL`,
-      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL`
+      `ALTER TABLE driver_daily_uploads ADD COLUMN IF NOT EXISTS advance_amount NUMERIC(12,2) DEFAULT NULL`,
+
+      // GPS Vehicle Positions table (Real-time fleet tracking & AKS GPS telemetry)
+      `CREATE TABLE IF NOT EXISTS gps_vehicle_positions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        vehicle_no TEXT NOT NULL UNIQUE,
+        device_id TEXT NOT NULL DEFAULT '',
+        driver_name TEXT DEFAULT '',
+        latitude DOUBLE PRECISION NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        speed NUMERIC(6,2) NOT NULL DEFAULT 0,
+        heading NUMERIC(6,2) NOT NULL DEFAULT 0,
+        altitude NUMERIC(8,2) DEFAULT 0,
+        ignition BOOLEAN NOT NULL DEFAULT FALSE,
+        battery NUMERIC(5,2) DEFAULT 100,
+        satellites INTEGER DEFAULT 0,
+        address TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'PARKED',
+        odometer NUMERIC(12,2) DEFAULT 0,
+        last_update TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        active_ref_no TEXT DEFAULT NULL,
+        active_po_number TEXT DEFAULT NULL,
+        metadata JSONB DEFAULT '{}'::jsonb
+      )`,
+
+      // GPS History Points (Route breadcrumbs playback for past trips)
+      `CREATE TABLE IF NOT EXISTS gps_history_points (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        vehicle_no TEXT NOT NULL,
+        latitude DOUBLE PRECISION NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        speed NUMERIC(6,2) NOT NULL DEFAULT 0,
+        heading NUMERIC(6,2) NOT NULL DEFAULT 0,
+        ignition BOOLEAN NOT NULL DEFAULT FALSE,
+        recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_gps_history_vehicle_time ON gps_history_points (vehicle_no, recorded_at DESC)`
     ];
 
     for (const stmt of statements) {

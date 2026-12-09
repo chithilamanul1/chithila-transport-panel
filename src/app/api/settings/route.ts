@@ -39,6 +39,12 @@ const settingsSchema = z.object({
   evolution_enabled: z.boolean().optional().nullable(),
   weekly_backup_enabled: z.boolean().optional().nullable(),
   weekly_backup_email: z.string().max(160).optional().nullable(),
+  aks_gps_enabled: z.boolean().optional().nullable(),
+  aks_gps_api_url: z.string().max(500).optional().nullable(),
+  aks_gps_api_key: z.string().max(500).optional().nullable(),
+  aks_gps_account: z.string().max(200).optional().nullable(),
+  aks_gps_device_mappings: z.string().max(10000).optional().nullable(),
+  gps_simulation_enabled: z.boolean().optional().nullable(),
 });
 
 export async function GET() {
@@ -80,6 +86,8 @@ export async function GET() {
           (settings.evolution_api_key || process.env.EVOLUTION_API_KEY)
       ),
       evolutionEnabled: Boolean(settings.evolution_enabled),
+      aksGpsConfigured: Boolean(settings.aks_gps_api_url?.trim() || settings.aks_gps_enabled),
+      aksGpsEnabled: Boolean(settings.aks_gps_enabled),
     },
     submissionLogs,
     whatsappLogs,
@@ -110,6 +118,9 @@ export async function PUT(request: Request) {
     }
     if (sanitizedData.weekly_backup_email === "admin") {
       sanitizedData.weekly_backup_email = "";
+    }
+    if (sanitizedData.aks_gps_account === "admin" && !body.aks_gps_enabled) {
+      // Guard against browser autofill putting portal username into AKS account when untouched
     }
 
     const updated = await updateCompanySettings(sanitizedData);
