@@ -3,6 +3,7 @@ import { getPgPool } from "./pg";
 import { getCompanySettings, listPORequests, listTripHires } from "./db";
 import type {
   AksDeviceMapping,
+  GpsDeviceAlert,
   GpsGeofence,
   GpsHistoryPoint,
   GpsVehiclePosition,
@@ -145,6 +146,8 @@ const SIMULATION_CORRIDORS: Record<
 // In-memory cache for fast polling fallback
 let memoryPositions: Map<string, GpsVehiclePosition> = new Map();
 let memoryHistory: Map<string, GpsHistoryPoint[]> = new Map();
+let memoryAlerts: Map<string, GpsDeviceAlert> = new Map();
+let lastDiscordAlertSent: Map<string, number> = new Map();
 let simStepIndex = 0;
 
 export const DEFAULT_BUILTIN_MAPPINGS: AksDeviceMapping[] = [
@@ -545,7 +548,217 @@ export async function processAksGpsPayload(
     metadata: { source: "aks_webhook", rawPayload: body || query },
   });
 
+  // Check for hardware alarm flags in payload (e.g. power cut, low battery)
+  const isPowerCut = Boolean(
+    body?.power_cut ||
+      query?.power_cut ||
+      body?.alarm === "power_cut" ||
+      query?.alarm === "power_cut" ||
+      body?.status?.toString().toLowerCase().includes("power cut")
+  );
+  const isLowBat = battery > 0 && battery < 15;
+
+  if (isPowerCut || isLowBat) {
+    await triggerDeviceAlert({
+      vehicle_no: vehicleNo,
+      device_id: rawImei || saved.device_id,
+      alert_type: isPowerCut ? "POWER_CUT" : "LOW_BATTERY",
+      message: isPowerCut
+        ? `Power cut detected on tracker ${rawImei || saved.device_id} (Vehicle: ${vehicleNo}). Operating on internal battery.`
+        : `Critically low battery (${battery}%) on tracker ${rawImei || saved.device_id} (Vehicle: ${vehicleNo}).`,
+      severity: "CRITICAL",
+      last_seen: new Date().toISOString(),
+    });
+  }
+
   return { ok: true, processed: 1, vehicle: saved.vehicle_no };
+}
+
+/**
+ * Sends a rich notification embed to the configured Discord Webhook
+ */
+export async function sendDiscordAlertMessage(payload: {
+  title: string;
+  description: string;
+  color?: number;
+  fields?: Array<{ name: string; value: string; inline?: boolean }>;
+}): Promise<boolean> {
+  const settings = await getCompanySettings().catch(() => null);
+  const webhookUrl =
+    settings?.discord_webhook_url?.trim() || process.env.DISCORD_WEBHOOK_URL?.trim();
+  if (!webhookUrl) return false;
+
+  try {
+    const res = await fetch(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "Chithila Fleet Watchdog",
+        avatar_url: "https://transport.seranex.lk/logo.png",
+        embeds: [
+          {
+            title: payload.title,
+            description: payload.description,
+            color: payload.color ?? 0xe53e3e,
+            fields: payload.fields ?? [],
+            footer: { text: "Chithila Transport Fleet Guard • Dokploy VPS" },
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      }),
+    });
+    return res.ok;
+  } catch (err) {
+    console.warn("Discord webhook delivery notice:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * Triggers a device alert, stores it, and sends a Discord alert if not throttled
+ */
+export async function triggerDeviceAlert(
+  data: Omit<GpsDeviceAlert, "id" | "created_at" | "resolved">
+): Promise<GpsDeviceAlert> {
+  const alertId = `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+  const alert: GpsDeviceAlert = {
+    ...data,
+    id: alertId,
+    created_at: now,
+    resolved: false,
+  };
+
+  // Save to memory
+  memoryAlerts.set(alert.id, alert);
+
+  // Save to PostgreSQL if connected
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO gps_device_alerts (id, vehicle_no, device_id, alert_type, message, severity, last_seen, created_at, resolved)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,FALSE)`,
+        [
+          alert.id,
+          alert.vehicle_no,
+          alert.device_id,
+          alert.alert_type,
+          alert.message,
+          alert.severity,
+          alert.last_seen,
+          alert.created_at,
+        ]
+      );
+    } catch (e) {
+      console.warn("Postgres insert alert note:", e);
+    }
+  }
+
+  // Throttle Discord notifications: send at most once per 30 minutes per device/type
+  const throttleKey = `${alert.device_id}-${alert.alert_type}`;
+  const lastSent = lastDiscordAlertSent.get(throttleKey) || 0;
+  const THROTTLE_MS = 30 * 60 * 1000;
+
+  if (Date.now() - lastSent > THROTTLE_MS) {
+    lastDiscordAlertSent.set(throttleKey, Date.now());
+    await sendDiscordAlertMessage({
+      title: `🚨 [FLEET ALERT] ${alert.alert_type}: Vehicle ${alert.vehicle_no}`,
+      description: alert.message,
+      color: alert.severity === "CRITICAL" ? 0xe53e3e : 0xdd6b20,
+      fields: [
+        { name: "🚚 Vehicle", value: alert.vehicle_no, inline: true },
+        { name: "📡 Device ID", value: alert.device_id, inline: true },
+        { name: "⚠️ Severity", value: alert.severity, inline: true },
+        { name: "🕒 Last Reported", value: new Date(alert.last_seen).toLocaleString("en-LK"), inline: true },
+        { name: "🛠️ Action", value: "Inspect tracker power line, SIM credit balance, or call driver.", inline: false },
+      ],
+    });
+  }
+
+  return alert;
+}
+
+/**
+ * Checks all fleet devices for failure / offline conditions (>25 min stale, low battery)
+ */
+export async function evaluateDeviceHealth(): Promise<GpsDeviceAlert[]> {
+  const vehicles = await listGpsVehicles().catch(() => []);
+  const nowMs = Date.now();
+  const OFFLINE_THRESHOLD_MS = 25 * 60 * 1000; // 25 mins without ping
+  const newAlerts: GpsDeviceAlert[] = [];
+
+  for (const v of vehicles) {
+    const lastUpdateMs = new Date(v.last_update).getTime();
+    const staleMs = nowMs - lastUpdateMs;
+
+    if (staleMs > OFFLINE_THRESHOLD_MS) {
+      // Vehicle is offline / disconnected
+      const alert = await triggerDeviceAlert({
+        vehicle_no: v.vehicle_no,
+        device_id: v.device_id,
+        alert_type: "OFFLINE",
+        message: `Device ${v.device_id} on vehicle ${v.vehicle_no} has been offline for ${Math.round(staleMs / 60000)} minutes.`,
+        severity: "CRITICAL",
+        last_seen: v.last_update,
+      });
+      newAlerts.push(alert);
+    } else if (v.battery > 0 && v.battery < 20) {
+      const alert = await triggerDeviceAlert({
+        vehicle_no: v.vehicle_no,
+        device_id: v.device_id,
+        alert_type: "LOW_BATTERY",
+        message: `Tracker battery is low (${v.battery}%) on vehicle ${v.vehicle_no}.`,
+        severity: "WARNING",
+        last_seen: v.last_update,
+      });
+      newAlerts.push(alert);
+    }
+  }
+
+  return newAlerts;
+}
+
+/**
+ * Lists all active (unresolved) device alerts
+ */
+export async function listActiveAlerts(): Promise<GpsDeviceAlert[]> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query<GpsDeviceAlert>(
+        `SELECT id, vehicle_no, device_id, alert_type, message, severity, last_seen, created_at, resolved
+         FROM gps_device_alerts
+         WHERE resolved = FALSE
+         ORDER BY created_at DESC
+         LIMIT 20`
+      );
+      if (res.rows.length > 0) return res.rows;
+    } catch {
+      // fallback
+    }
+  }
+  return Array.from(memoryAlerts.values()).filter((a) => !a.resolved);
+}
+
+/**
+ * Resolves a device alert by ID
+ */
+export async function resolveDeviceAlert(alertId: string): Promise<boolean> {
+  const mem = memoryAlerts.get(alertId);
+  if (mem) {
+    mem.resolved = true;
+  }
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(`UPDATE gps_device_alerts SET resolved = TRUE WHERE id = $1`, [alertId]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

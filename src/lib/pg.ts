@@ -46,6 +46,10 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_account TEXT DEFAULT ''`,
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_device_mappings TEXT DEFAULT '[]'`,
       `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS gps_simulation_enabled BOOLEAN DEFAULT TRUE`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS google_maps_api_key TEXT DEFAULT 'AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw'`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS discord_webhook_url TEXT DEFAULT ''`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS discord_notifications_enabled BOOLEAN DEFAULT TRUE`,
+      `ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS device_failure_alerts_enabled BOOLEAN DEFAULT TRUE`,
       `UPDATE company_settings SET next_transport_ref_seq = 19 WHERE next_transport_ref_seq < 19`,
 
       // PO requests columns
@@ -198,7 +202,21 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         ignition BOOLEAN NOT NULL DEFAULT FALSE,
         recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
-      `CREATE INDEX IF NOT EXISTS idx_gps_history_vehicle_time ON gps_history_points (vehicle_no, recorded_at DESC)`
+      `CREATE INDEX IF NOT EXISTS idx_gps_history_vehicle_time ON gps_history_points (vehicle_no, recorded_at DESC)`,
+
+      // GPS Device Offline & Failure Alerts
+      `CREATE TABLE IF NOT EXISTS gps_device_alerts (
+        id TEXT PRIMARY KEY,
+        vehicle_no TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        alert_type TEXT NOT NULL,
+        message TEXT NOT NULL,
+        severity TEXT NOT NULL DEFAULT 'WARNING',
+        last_seen TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        resolved BOOLEAN NOT NULL DEFAULT FALSE
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_gps_device_alerts_active ON gps_device_alerts (resolved, created_at DESC)`
     ];
 
     for (const stmt of statements) {

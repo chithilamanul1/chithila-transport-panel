@@ -27,6 +27,11 @@ import {
   Sparkles,
   Truck,
   Unlink,
+  Bell,
+  Trash2,
+  Plus,
+  AlertTriangle,
+  MapPin,
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -83,6 +88,34 @@ export function SettingsView({
   const [evoTestResult, setEvoTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedGpsWebhook, setCopiedGpsWebhook] = useState(false);
   const [evoWebhookResult, setEvoWebhookResult] = useState<string | null>(null);
+  const [testingDiscord, setTestingDiscord] = useState(false);
+  const [discordTestResult, setDiscordTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [newTrackerPlate, setNewTrackerPlate] = useState("");
+  const [newTrackerId, setNewTrackerId] = useState("");
+  const [newTrackerDriver, setNewTrackerDriver] = useState("");
+  const [newTrackerSim, setNewTrackerSim] = useState("");
+
+  async function handleTestDiscord() {
+    setTestingDiscord(true);
+    setDiscordTestResult(null);
+    try {
+      const res = await fetch("/api/gps/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "test_discord" }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setDiscordTestResult({ ok: true, message: data.message || "Test alert delivered to Discord!" });
+      } else {
+        setDiscordTestResult({ ok: false, message: data.error || "Failed to reach Discord." });
+      }
+    } catch {
+      setDiscordTestResult({ ok: false, message: "Network error sending Discord alert." });
+    } finally {
+      setTestingDiscord(false);
+    }
+  }
 
   async function persistSettings(customSettings?: CompanySettings) {
     const toSave = customSettings || settings;
@@ -1077,19 +1110,22 @@ export function SettingsView({
                 </p>
               </div>
 
-              {/* AKS GPS Fleet Tracking & Device Linking Card */}
-              <div className="pt-4 border-t border-slate-200 space-y-3 bg-slate-50/60 p-4 rounded-xl border border-slate-200">
+              {/* AKS GPS Fleet Tracking & Multi-Device Linking Card */}
+              <div className="pt-4 border-t border-slate-200 space-y-4 bg-slate-50/70 p-4 rounded-xl border border-slate-200">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2">
                     <div className="p-1.5 bg-blue-100 text-blue-700 rounded-lg">
                       <Radio className="w-4 h-4" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-bold text-slate-900">
-                        🛰️ AKS Hardware GPS &amp; Fleet Live Tracking
+                      <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        🛰️ Hardware GPS &amp; Multi-Vehicle Fleet Watchdog
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          Dokploy Port 8185 Ready
+                        </span>
                       </h4>
                       <p className="text-[11px] text-slate-500">
-                        Connect device AK-89078 and live trackers directly to your portal map
+                        Multi-tracker support, GT23/ST-901 binary decoding, Discord failure alerts, and Google Maps API
                       </p>
                     </div>
                   </div>
@@ -1106,6 +1142,7 @@ export function SettingsView({
                   </label>
                 </div>
 
+                {/* Gateway Endpoints & Google Maps API */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
@@ -1137,21 +1174,256 @@ export function SettingsView({
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Primary GPS Device Target Name
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                      <span>Google Maps JavaScript &amp; Tiles API Key</span>
+                      <span className="text-[10px] text-emerald-700 font-bold flex items-center gap-0.5">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Active
+                      </span>
                     </label>
                     <input
                       type="text"
-                      value={settings.aks_gps_account || "AK-89078"}
+                      value={settings.google_maps_api_key || "AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw"}
                       onChange={(e) =>
-                        setSettings({ ...settings, aks_gps_account: e.target.value })
+                        setSettings({ ...settings, google_maps_api_key: e.target.value })
                       }
-                      placeholder="AK-89078"
+                      placeholder="AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw"
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white"
                     />
                     <p className="text-[10px] text-slate-500 mt-1">
-                      Matches the Target Name in your GPS web portal (ID: 9210089078, SIM: 0781874171).
+                      Enables crisp Google Satellite, Roadmap, Hybrid layers, and Sri Lanka street geocoding.
                     </p>
+                  </div>
+                </div>
+
+                {/* Discord Notification System Card */}
+                <div className="bg-slate-900 text-white p-3.5 rounded-xl space-y-2.5 border border-slate-800">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="p-1.5 bg-indigo-500/20 text-indigo-400 rounded-lg">
+                        <Bell className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h5 className="text-xs font-bold text-white flex items-center gap-1.5">
+                          Discord Fleet Watchdog &amp; Offline Failure Alerts
+                        </h5>
+                        <p className="text-[10px] text-slate-400">
+                          Sends rich alert embeds to your Discord channel whenever any device loses connection, cuts power, or fails
+                        </p>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-indigo-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settings.discord_notifications_enabled ?? true}
+                        onChange={(e) =>
+                          setSettings({ ...settings, discord_notifications_enabled: e.target.checked })
+                        }
+                        className="rounded text-indigo-500 focus:ring-indigo-400"
+                      />
+                      Active Alerts
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={
+                        settings.discord_webhook_url ||
+                        "https://discordapp.com/api/webhooks/1469311537788489770/Yi3tCS-4ba2ETJBgbvZ0TKi6Da3MVwTNBrmdvH93HsAI2pLI1TwSv5oWzBuTIusYSM7v"
+                      }
+                      onChange={(e) =>
+                        setSettings({ ...settings, discord_webhook_url: e.target.value })
+                      }
+                      placeholder="https://discord.com/api/webhooks/..."
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-xs font-mono text-slate-100 placeholder-slate-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={testingDiscord}
+                      onClick={handleTestDiscord}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {testingDiscord ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      {testingDiscord ? "Testing..." : "Test Discord"}
+                    </button>
+                  </div>
+
+                  {discordTestResult && (
+                    <div
+                      className={`text-[11px] p-2 rounded-lg flex items-center gap-1.5 font-medium ${
+                        discordTestResult.ok
+                          ? "bg-emerald-900/60 text-emerald-200 border border-emerald-700"
+                          : "bg-rose-900/60 text-rose-200 border border-rose-700"
+                      }`}
+                    >
+                      {discordTestResult.ok ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      )}
+                      <span>{discordTestResult.message}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Multi-Device Hardware Directory */}
+                <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                      <h5 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <Truck className="w-4 h-4 text-blue-600" />
+                        Multi-Device Hardware &amp; Vehicle Mappings
+                      </h5>
+                      <p className="text-[11px] text-slate-500">
+                        Map each physical GPS tracker ID (from SMS/web portal) to its specific truck plate &amp; driver
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Device List Table */}
+                  <div className="border border-slate-200 rounded-lg overflow-hidden text-xs">
+                    <div className="grid grid-cols-12 bg-slate-100 px-3 py-1.5 font-bold text-slate-700 text-[11px]">
+                      <div className="col-span-3">Vehicle Plate</div>
+                      <div className="col-span-3">Device ID / IMEI</div>
+                      <div className="col-span-3">Assigned Driver</div>
+                      <div className="col-span-2">SIM Number</div>
+                      <div className="col-span-1 text-right">Action</div>
+                    </div>
+
+                    {(() => {
+                      let list: Array<{ vehicle_no: string; device_id: string; driver_name?: string; sim_number?: string }> = [];
+                      try {
+                        const parsed = JSON.parse(settings.aks_gps_device_mappings || "[]");
+                        if (Array.isArray(parsed) && parsed.length > 0) list = parsed;
+                      } catch {}
+                      if (list.length === 0) {
+                        list = [
+                          { vehicle_no: "AK-89078", device_id: "9210089849", driver_name: "Chithila Fleet", sim_number: "076 038 8931" },
+                          { vehicle_no: "AK-89078", device_id: "9210089078", driver_name: "Chithila Fleet", sim_number: "078 187 4171" },
+                          { vehicle_no: "DAC-1694", device_id: "AKS-868000000001234", driver_name: "Kasun", sim_number: "077 123 4567" },
+                          { vehicle_no: "41-4239", device_id: "AKS-868000000002468", driver_name: "Nimal", sim_number: "071 987 6543" },
+                        ];
+                      }
+
+                      return (
+                        <div className="divide-y divide-slate-100">
+                          {list.map((item, idx) => (
+                            <div key={idx} className="grid grid-cols-12 px-3 py-2 items-center hover:bg-slate-50">
+                              <div className="col-span-3 font-bold text-slate-800 flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                {item.vehicle_no}
+                              </div>
+                              <div className="col-span-3 font-mono text-[11px] text-blue-700 font-semibold">
+                                {item.device_id}
+                              </div>
+                              <div className="col-span-3 text-slate-600">
+                                {item.driver_name || "Unassigned"}
+                              </div>
+                              <div className="col-span-2 font-mono text-[11px] text-slate-500">
+                                {item.sim_number || "—"}
+                              </div>
+                              <div className="col-span-1 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = list.filter((_, i) => i !== idx);
+                                    setSettings({
+                                      ...settings,
+                                      aks_gps_device_mappings: JSON.stringify(next),
+                                    });
+                                  }}
+                                  className="text-slate-400 hover:text-rose-600 p-1 rounded cursor-pointer"
+                                  title="Remove Tracker"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Add New Device Inline Row */}
+                  <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/80 space-y-2">
+                    <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                      <Plus className="w-3.5 h-3.5 text-blue-600" />
+                      Add Another GPS Tracker / Truck
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input
+                        type="text"
+                        placeholder="Vehicle Plate (e.g. DAF-5521)"
+                        value={newTrackerPlate}
+                        onChange={(e) => setNewTrackerPlate(e.target.value)}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 text-xs bg-white uppercase font-bold"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Device ID / IMEI (e.g. 9210089999)"
+                        value={newTrackerId}
+                        onChange={(e) => setNewTrackerId(e.target.value)}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 text-xs bg-white font-mono"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Driver Name (e.g. Sunil)"
+                        value={newTrackerDriver}
+                        onChange={(e) => setNewTrackerDriver(e.target.value)}
+                        className="px-2.5 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                      />
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="SIM (07X...)"
+                          value={newTrackerSim}
+                          onChange={(e) => setNewTrackerSim(e.target.value)}
+                          className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 text-xs bg-white font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newTrackerPlate.trim() || !newTrackerId.trim()) return;
+                            let currentList: any[] = [];
+                            try {
+                              const parsed = JSON.parse(settings.aks_gps_device_mappings || "[]");
+                              if (Array.isArray(parsed) && parsed.length > 0) currentList = parsed;
+                            } catch {}
+                            if (currentList.length === 0) {
+                              currentList = [
+                                { vehicle_no: "AK-89078", device_id: "9210089849", driver_name: "Chithila Fleet", sim_number: "076 038 8931" },
+                                { vehicle_no: "AK-89078", device_id: "9210089078", driver_name: "Chithila Fleet", sim_number: "078 187 4171" },
+                              ];
+                            }
+                            const updated = [
+                              ...currentList,
+                              {
+                                vehicle_no: newTrackerPlate.trim().toUpperCase(),
+                                device_id: newTrackerId.trim(),
+                                driver_name: newTrackerDriver.trim() || "Fleet Driver",
+                                sim_number: newTrackerSim.trim() || "",
+                              },
+                            ];
+                            setSettings({
+                              ...settings,
+                              aks_gps_device_mappings: JSON.stringify(updated),
+                            });
+                            setNewTrackerPlate("");
+                            setNewTrackerId("");
+                            setNewTrackerDriver("");
+                            setNewTrackerSim("");
+                          }}
+                          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded font-bold text-xs cursor-pointer whitespace-nowrap"
+                        >
+                          + Add
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 

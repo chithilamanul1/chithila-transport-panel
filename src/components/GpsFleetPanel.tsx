@@ -20,8 +20,48 @@ import {
   Info,
   ChevronRight,
   X,
+  Bell,
+  AlertTriangle,
+  Globe,
 } from "lucide-react";
-import type { GpsGeofence, GpsHistoryPoint, GpsVehiclePosition, GpsVehicleStatus } from "@/lib/types";
+import type {
+  GpsDeviceAlert,
+  GpsGeofence,
+  GpsHistoryPoint,
+  GpsVehiclePosition,
+  GpsVehicleStatus,
+} from "@/lib/types";
+
+type MapLayerStyle = "google-hybrid" | "google-satellite" | "google-roadmap" | "carto";
+
+const GOOGLE_MAPS_KEY = "AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw";
+
+const TILE_LAYERS: Record<
+  MapLayerStyle,
+  { name: string; url: string; subdomains?: string; maxZoom: number }
+> = {
+  "google-hybrid": {
+    name: "Google Hybrid",
+    url: `https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&key=${GOOGLE_MAPS_KEY}`,
+    maxZoom: 20,
+  },
+  "google-satellite": {
+    name: "Google Satellite",
+    url: `https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}&key=${GOOGLE_MAPS_KEY}`,
+    maxZoom: 20,
+  },
+  "google-roadmap": {
+    name: "Google Roads",
+    url: `https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&key=${GOOGLE_MAPS_KEY}`,
+    maxZoom: 20,
+  },
+  carto: {
+    name: "Carto Vector",
+    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+    subdomains: "abcd",
+    maxZoom: 19,
+  },
+};
 
 interface GpsApiResponse {
   ok: boolean;
@@ -52,20 +92,29 @@ export default function GpsFleetPanel() {
   const [copiedWebhook, setCopiedWebhook] = useState<boolean>(false);
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simTickCount, setSimTickCount] = useState<number>(0);
+  const [mapLayer, setMapLayer] = useState<MapLayerStyle>("google-hybrid");
+  const [deviceAlerts, setDeviceAlerts] = useState<GpsDeviceAlert[]>([]);
+  const [alertDismissed, setAlertDismissed] = useState<boolean>(false);
+  const [sendingDiscord, setSendingDiscord] = useState<boolean>(false);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
+  const currentTileLayerRef = useRef<any>(null);
   const markersRef = useRef<Map<string, any>>(new Map());
   const geofenceLayersRef = useRef<any[]>([]);
   const routePolylineRef = useRef<any>(null);
 
-  // 1. Fetch live fleet positions from API
+  // 1. Fetch live fleet positions and failure alerts from API
   const fetchFleet = async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
-      const res = await fetch("/api/gps/vehicles", { cache: "no-store" });
-      if (res.ok) {
-        const data: GpsApiResponse = await res.json();
+      const [fleetRes, alertsRes] = await Promise.all([
+        fetch("/api/gps/vehicles", { cache: "no-store" }),
+        fetch("/api/gps/alerts", { cache: "no-store" }).catch(() => null),
+      ]);
+
+      if (fleetRes.ok) {
+        const data: GpsApiResponse = await fleetRes.json();
         if (data.ok && Array.isArray(data.vehicles)) {
           setVehicles(data.vehicles);
           if (Array.isArray(data.geofences)) {
@@ -73,8 +122,15 @@ export default function GpsFleetPanel() {
           }
         }
       }
+
+      if (alertsRes && alertsRes.ok) {
+        const alertData = await alertsRes.json();
+        if (alertData.ok && Array.isArray(alertData.alerts)) {
+          setDeviceAlerts(alertData.alerts);
+        }
+      }
     } catch (err) {
-      console.error("Failed to load GPS fleet:", err);
+      console.error("Failed to load GPS fleet or alerts:", err);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -150,15 +206,14 @@ export default function GpsFleetPanel() {
         attributionControl: false,
       });
 
-      // Sleek modern map tiles (CartoDB Positron for clean logistics contrast)
-      L.tileLayer(
-        "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-        {
-          maxZoom: 19,
-          subdomains: "abcd",
-        }
-      ).addTo(map);
+      // Sleek Google Hybrid satellite tiles as default layer
+      const def = TILE_LAYERS[mapLayer] || TILE_LAYERS["google-hybrid"];
+      const tileLayer = L.tileLayer(def.url, {
+        maxZoom: def.maxZoom,
+        subdomains: def.subdomains || "",
+      }).addTo(map);
 
+      currentTileLayerRef.current = tileLayer;
       mapInstanceRef.current = map;
       updateMarkersOnMap(L, map, vehicles);
       updateGeofencesOnMap(L, map, geofences, showGeofences);
@@ -174,6 +229,24 @@ export default function GpsFleetPanel() {
       }
     };
   }, []);
+
+  // 5. Switch map tiles when user toggles layer (Google Hybrid, Satellite, Roads, Carto)
+  useEffect(() => {
+    if (!mapInstanceRef.current) return;
+    const map = mapInstanceRef.current;
+    import("leaflet").then((LModule) => {
+      const L = LModule.default;
+      if (currentTileLayerRef.current) {
+        map.removeLayer(currentTileLayerRef.current);
+      }
+      const def = TILE_LAYERS[mapLayer] || TILE_LAYERS["google-hybrid"];
+      const newLayer = L.tileLayer(def.url, {
+        maxZoom: def.maxZoom,
+        subdomains: def.subdomains || "",
+      }).addTo(map);
+      currentTileLayerRef.current = newLayer;
+    });
+  }, [mapLayer]);
 
   // 5. Helper to create SVG truck marker with heading rotation and status color
   const createTruckIcon = (
@@ -502,6 +575,62 @@ export default function GpsFleetPanel() {
 
   return (
     <div className="space-y-4">
+      {/* Active Device Offline & Hardware Failure Alert Strip */}
+      {deviceAlerts.length > 0 && !alertDismissed && (
+        <div className="bg-rose-950/80 border border-rose-500/50 rounded-2xl p-3.5 text-white flex items-center justify-between flex-wrap gap-3 shadow-lg">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-rose-500/20 text-rose-400 rounded-xl shrink-0">
+              <AlertTriangle className="w-5 h-5 animate-bounce" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-rose-200">
+                <span>⚠️ {deviceAlerts.length} Hardware Failure Alert{deviceAlerts.length > 1 ? "s" : ""}</span>
+                <span className="px-2 py-0.5 rounded bg-rose-500 text-white font-mono text-[10px] font-black uppercase">
+                  {deviceAlerts[0].alert_type}
+                </span>
+              </div>
+              <p className="text-xs text-rose-300 mt-0.5">
+                {deviceAlerts[0].message} (Vehicle: <span className="font-bold font-mono">{deviceAlerts[0].vehicle_no}</span> &bull; Device ID: <span className="font-mono">{deviceAlerts[0].device_id}</span>)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={sendingDiscord}
+              onClick={async () => {
+                setSendingDiscord(true);
+                try {
+                  const res = await fetch("/api/gps/alerts", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "test_discord" }),
+                  });
+                  const d = await res.json();
+                  alert(d.message || (d.ok ? "Alert sent to Discord!" : d.error));
+                } catch {
+                  alert("Failed to send alert to Discord");
+                } finally {
+                  setSendingDiscord(false);
+                }
+              }}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition-all cursor-pointer disabled:opacity-50"
+            >
+              <Bell className="w-3.5 h-3.5" />
+              {sendingDiscord ? "Sending..." : "Notify Discord"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAlertDismissed(true)}
+              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Banner & KPI Strip */}
       <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -531,6 +660,58 @@ export default function GpsFleetPanel() {
 
           {/* Quick Actions */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Google Maps Layer Switcher */}
+            <div className="flex items-center bg-slate-800/90 p-0.5 rounded-xl border border-slate-700 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setMapLayer("google-hybrid")}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                  mapLayer === "google-hybrid"
+                    ? "bg-blue-600 text-white shadow"
+                    : "text-slate-300 hover:text-white"
+                }`}
+                title="Google Maps Satellite with Street Names & Borders"
+              >
+                🌍 Google Hybrid
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapLayer("google-satellite")}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                  mapLayer === "google-satellite"
+                    ? "bg-blue-600 text-white shadow"
+                    : "text-slate-300 hover:text-white"
+                }`}
+                title="Pure Google Satellite Imagery"
+              >
+                🛰️ Satellite
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapLayer("google-roadmap")}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                  mapLayer === "google-roadmap"
+                    ? "bg-blue-600 text-white shadow"
+                    : "text-slate-300 hover:text-white"
+                }`}
+                title="Google Maps Standard Roadmap"
+              >
+                🗺️ Roads
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapLayer("carto")}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                  mapLayer === "carto"
+                    ? "bg-blue-600 text-white shadow"
+                    : "text-slate-300 hover:text-white"
+                }`}
+                title="Carto Clean Vector"
+              >
+                🌐 Vector
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={handleAdvanceSimulation}

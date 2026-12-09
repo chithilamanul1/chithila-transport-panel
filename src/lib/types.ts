@@ -282,6 +282,10 @@ export interface CompanySettings {
   aks_gps_account?: string;
   aks_gps_device_mappings?: string;
   gps_simulation_enabled?: boolean;
+  google_maps_api_key?: string;
+  discord_webhook_url?: string;
+  discord_notifications_enabled?: boolean;
+  device_failure_alerts_enabled?: boolean;
   updated_at: string;
 }
 
@@ -289,9 +293,23 @@ export type GpsVehicleStatus = "MOVING" | "IDLE" | "PARKED" | "OFFLINE";
 
 export interface AksDeviceMapping {
   vehicle_no: string;
-  device_id: string; // IMEI or device identifier
+  device_id: string; // IMEI or device identifier (e.g. 9210089849, 9210089078)
   driver_name?: string;
   device_name?: string;
+  sim_number?: string;
+  is_active?: boolean;
+}
+
+export interface GpsDeviceAlert {
+  id: string;
+  vehicle_no: string;
+  device_id: string;
+  alert_type: "OFFLINE" | "POWER_CUT" | "LOW_BATTERY" | "STALE_DATA" | "OVERSPEED";
+  message: string;
+  severity: "WARNING" | "CRITICAL";
+  last_seen: string;
+  created_at: string;
+  resolved?: boolean;
 }
 
 export interface GpsVehiclePosition {

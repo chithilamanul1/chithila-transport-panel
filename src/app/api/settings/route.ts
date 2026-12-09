@@ -45,6 +45,10 @@ const settingsSchema = z.object({
   aks_gps_account: z.string().max(200).optional().nullable(),
   aks_gps_device_mappings: z.string().max(10000).optional().nullable(),
   gps_simulation_enabled: z.boolean().optional().nullable(),
+  google_maps_api_key: z.string().max(300).optional().nullable(),
+  discord_webhook_url: z.string().max(1000).optional().nullable(),
+  discord_notifications_enabled: z.boolean().optional().nullable(),
+  device_failure_alerts_enabled: z.boolean().optional().nullable(),
 });
 
 export async function GET() {
@@ -75,7 +79,12 @@ export async function GET() {
       titanConfigured: isTitanMailConfigured(),
       titanEmail: process.env.TITAN_EMAIL || null,
       openRouterConfigured: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
-      discordConfigured: Boolean(process.env.DISCORD_WEBHOOK_URL?.trim()),
+      discordConfigured: Boolean(
+        settings.discord_webhook_url?.trim() || process.env.DISCORD_WEBHOOK_URL?.trim()
+      ),
+      googleMapsConfigured: Boolean(
+        settings.google_maps_api_key?.trim() || process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY?.trim()
+      ),
       whatsappCloudConfigured: Boolean(
         process.env.WHATSAPP_ACCESS_TOKEN?.trim() &&
           process.env.WHATSAPP_PHONE_NUMBER_ID?.trim()

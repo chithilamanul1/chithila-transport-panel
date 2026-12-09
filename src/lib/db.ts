@@ -130,6 +130,10 @@ const DEFAULT_SETTINGS: CompanySettings = {
   aks_gps_account: "",
   aks_gps_device_mappings: "[]",
   gps_simulation_enabled: true,
+  google_maps_api_key: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || "AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw",
+  discord_webhook_url: process.env.DISCORD_WEBHOOK_URL || "",
+  discord_notifications_enabled: true,
+  device_failure_alerts_enabled: true,
   updated_at: new Date().toISOString(),
 };
 
@@ -1920,6 +1924,10 @@ export async function updateCompanySettings(
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_account TEXT DEFAULT '';
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS aks_gps_device_mappings TEXT DEFAULT '[]';
       ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS gps_simulation_enabled BOOLEAN DEFAULT TRUE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS google_maps_api_key TEXT DEFAULT 'AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS discord_webhook_url TEXT DEFAULT '';
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS discord_notifications_enabled BOOLEAN DEFAULT TRUE;
+      ALTER TABLE company_settings ADD COLUMN IF NOT EXISTS device_failure_alerts_enabled BOOLEAN DEFAULT TRUE;
     `).catch((err) => {
       console.warn("Self-healing ALTER TABLE company_settings warning:", err instanceof Error ? err.message : err);
     });
@@ -1930,8 +1938,9 @@ export async function updateCompanySettings(
         ai_enabled, openrouter_model, whatsapp_notify_numbers, invoice_cheque_payee, next_transport_ref_seq, book_001_018_imported,
         evolution_api_url, evolution_api_key, evolution_instance_name, evolution_enabled, weekly_backup_enabled, weekly_backup_email,
         aks_gps_enabled, aks_gps_api_url, aks_gps_api_key, aks_gps_account, aks_gps_device_mappings, gps_simulation_enabled,
+        google_maps_api_key, discord_webhook_url, discord_notifications_enabled, device_failure_alerts_enabled,
         updated_at)
-       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+       VALUES ('default',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)
        ON CONFLICT (id) DO UPDATE SET
          company_name=EXCLUDED.company_name, signatory_name=EXCLUDED.signatory_name, signatory_title=EXCLUDED.signatory_title,
          phone_primary=EXCLUDED.phone_primary, phone_secondary=EXCLUDED.phone_secondary, company_email=EXCLUDED.company_email,
@@ -1954,6 +1963,10 @@ export async function updateCompanySettings(
          aks_gps_account=EXCLUDED.aks_gps_account,
          aks_gps_device_mappings=EXCLUDED.aks_gps_device_mappings,
          gps_simulation_enabled=EXCLUDED.gps_simulation_enabled,
+         google_maps_api_key=EXCLUDED.google_maps_api_key,
+         discord_webhook_url=EXCLUDED.discord_webhook_url,
+         discord_notifications_enabled=EXCLUDED.discord_notifications_enabled,
+         device_failure_alerts_enabled=EXCLUDED.device_failure_alerts_enabled,
          updated_at=EXCLUDED.updated_at
        RETURNING *`,
       [
@@ -1987,6 +2000,10 @@ export async function updateCompanySettings(
         merged.aks_gps_account || "",
         merged.aks_gps_device_mappings || "[]",
         merged.gps_simulation_enabled !== false,
+        merged.google_maps_api_key || "AIzaSyBkdTDIPoj0FFmir_Aw3Vm16ZMbzZ5vwXw",
+        merged.discord_webhook_url || "",
+        merged.discord_notifications_enabled !== false,
+        merged.device_failure_alerts_enabled !== false,
         merged.updated_at,
       ]
     );
