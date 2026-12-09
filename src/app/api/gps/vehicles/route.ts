@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCompanySettings } from "@/lib/db";
 import {
-  advanceSimulationStep,
   listGpsVehicles,
   parseDeviceMappings,
   SRI_LANKA_GEOFENCES,
@@ -28,7 +27,7 @@ export async function GET() {
         aks_gps_api_url: settings?.aks_gps_api_url || "",
         aks_gps_account: settings?.aks_gps_account || "AK-89078",
         device_mappings: deviceMappings,
-        gps_simulation_enabled: settings?.gps_simulation_enabled ?? false,
+        gps_simulation_enabled: false,
       },
       timestamp: new Date().toISOString(),
     });
@@ -45,16 +44,6 @@ export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
     const action = String(body.action || "").toLowerCase();
-
-    if (action === "simulate" || action === "tick") {
-      const updatedVehicles = await advanceSimulationStep();
-      return NextResponse.json({
-        ok: true,
-        action: "simulated",
-        vehicles: updatedVehicles,
-        timestamp: new Date().toISOString(),
-      });
-    }
 
     const vehiclePlate = String(body.vehicleNo || body.vehicle_no || "");
     if (!vehiclePlate || typeof body.latitude !== "number" || typeof body.longitude !== "number") {

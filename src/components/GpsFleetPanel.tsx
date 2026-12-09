@@ -719,16 +719,7 @@ export default function GpsFleetPanel() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleAdvanceSimulation}
-              disabled={isSimulating}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              title="Advances simulated GPS coordinates along Sri Lanka highway corridors"
-            >
-              <Play className={`w-3.5 h-3.5 text-amber-400 ${isSimulating ? "animate-spin" : ""}`} />
-              Simulate Transit Step {simTickCount > 0 && `(${simTickCount})`}
-            </button>
+
 
             <button
               type="button"
