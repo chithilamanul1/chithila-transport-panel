@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getPgPool } from "@/lib/pg";
+import { getMongoDb } from "@/lib/mongo";
 import type { GpsHistoryPoint, GpsTripReport, GpsStopReport, GpsEventReport } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -29,18 +30,36 @@ export async function GET(req: Request) {
       );
     }
 
-    const pg = getPgPool();
-    if (!pg) throw new Error("Database not configured");
-
-    // 1. Fetch raw history points for the timeframe
-    const res = await pg.query<GpsHistoryPoint>(
-      `SELECT latitude, longitude, speed::float, heading::float, ignition, recorded_at
-       FROM gps_history_points
-       WHERE vehicle_no = $1 AND recorded_at >= $2 AND recorded_at <= $3
-       ORDER BY recorded_at ASC`,
-      [vehicleNo, new Date(fromStr).toISOString(), new Date(toStr).toISOString()]
-    );
-    const points = res.rows;
+        let points: GpsHistoryPoint[] = [];
+    
+    // Try MongoDB first (Primary)
+    const mongo = await getMongoDb();
+    if (mongo) {
+      points = await mongo
+        .collection<GpsHistoryPoint>("gps_history_points")
+        .find({
+          vehicle_no: vehicleNo,
+          recorded_at: {
+            $gte: new Date(fromStr).toISOString(),
+            $lte: new Date(toStr + "T23:59:59.999Z").toISOString()
+          }
+        })
+        .sort({ recorded_at: 1 })
+        .toArray();
+    } else {
+      // Fallback to PostgreSQL
+      const pg = getPgPool();
+      if (pg) {
+        const res = await pg.query<GpsHistoryPoint>(
+          `SELECT latitude, longitude, speed::float, heading::float, ignition, recorded_at
+           FROM gps_history_points
+           WHERE vehicle_no = $1 AND recorded_at >= $2 AND recorded_at <= $3
+           ORDER BY recorded_at ASC`,
+          [vehicleNo, new Date(fromStr).toISOString(), new Date(toStr + "T23:59:59.999Z").toISOString()]
+        );
+        points = res.rows;
+      }
+    }
 
     let resultData: any = [];
 

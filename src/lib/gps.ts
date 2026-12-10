@@ -323,7 +323,26 @@ export async function upsertGpsPosition(
   if (historyList.length > 200) historyList.pop();
   memoryHistory.set(normPlate, historyList);
 
-  // 3. Persist to PostgreSQL if configured
+  // 3. Persist to MongoDB (Primary)
+    const mongo = await getMongoDb();
+    if (mongo) {
+      try {
+        await mongo.collection('gps_vehicle_positions').updateOne({ vehicle_no: normPlate }, { $set: fullRecord }, { upsert: true });
+        await mongo.collection('gps_history_points').insertOne({
+          vehicle_no: normPlate,
+          latitude: data.latitude,
+          longitude: data.longitude,
+          speed,
+          heading,
+          ignition,
+          recorded_at: now
+        });
+      } catch (e) {
+        console.error('MongoDB GPS upsert error:', e);
+      }
+    }
+
+    // 4. Persist to PostgreSQL if configured
   if (pg) {
     try {
       await pg.query(
