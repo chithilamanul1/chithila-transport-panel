@@ -1,52 +1,83 @@
 import { NextResponse } from "next/server";
-import { processWhatsAppAssistantQuery, sendEvolutionWhatsApp } from "@/lib/evolution";
+import { handleInboundWhatsAppMessage } from "@/lib/whatsappAssistant";
 
 export async function POST(request: Request) {
   try {
-    const payload = await request.json().catch(() => ({}));
+    const url = new URL(request.url);
+    const tokenHeader = request.headers.get("x-evolution-token") || request.headers.get("apikey");
+    const tokenQuery = url.searchParams.get("token");
+    const incomingToken = (tokenHeader || tokenQuery || "").trim();
 
-    // Evolution API structure: payload.data?.message?.conversation or extendedTextMessage?.text
-    // or standard evolution webhook format
-    const event = payload.event;
-    const data = payload.data || payload;
-
-    const fromMe = Boolean(data.key?.fromMe);
-    if (fromMe) {
-      // Don't reply to our own outgoing messages
-      return NextResponse.json({ ok: true, ignored: "fromMe" });
+    // Verify webhook secret if configured
+    const configuredSecret = (process.env.EVOLUTION_WEBHOOK_SECRET || "").trim();
+    if (configuredSecret && incomingToken && incomingToken !== configuredSecret) {
+      console.warn("[WEBHOOK AUTH FAILED] Provided token did not match EVOLUTION_WEBHOOK_SECRET.");
+      return NextResponse.json({ error: "Unauthorized webhook token" }, { status: 401 });
     }
 
-    const sender =
-      data.key?.remoteJid ||
-      data.sender ||
-      data.participant ||
-      "";
+    const payload = await request.json().catch(() => ({}));
+    const event = payload.event || payload.type || "";
 
-    // Clean sender: e.g. "94775220563@s.whatsapp.net" -> "94775220563"
-    const senderNumber = sender.replace(/@.*$/, "").replace(/\D/g, "");
+    // Ignore non-message events (e.g. presence.update, connection.update)
+    if (event && !event.toLowerCase().includes("message")) {
+      return NextResponse.json({ ok: true, ignored: `event_${event}` });
+    }
 
+    // Evolution API payload extraction
+    const data = payload.data || payload;
+    const key = data.key || {};
+
+    const fromMe = Boolean(key.fromMe);
+    if (fromMe) {
+      return NextResponse.json({ ok: true, ignored: "from_me" });
+    }
+
+    const remoteJid = key.remoteJid || data.remoteJid || data.sender || data.participant || "";
+    if (!remoteJid) {
+      return NextResponse.json({ ok: true, ignored: "no_remote_jid" });
+    }
+
+    // Ignore group chats
+    if (remoteJid.endsWith("@g.us") || remoteJid.includes("-")) {
+      return NextResponse.json({ ok: true, ignored: "group_message" });
+    }
+
+    const senderPhone = remoteJid.replace(/@.*$/, "").replace(/\D/g, "");
+    const messageId = key.id || data.id || `wa-${Date.now()}`;
+
+    // Extract text from all potential Evolution message formats
+    const messageObj = data.message || {};
     const incomingText =
-      data.message?.conversation ||
-      data.message?.extendedTextMessage?.text ||
+      messageObj.conversation ||
+      messageObj.extendedTextMessage?.text ||
+      messageObj.imageMessage?.caption ||
+      messageObj.documentMessage?.caption ||
+      messageObj.videoMessage?.caption ||
       data.body ||
       "";
 
-    if (!senderNumber || !incomingText.trim()) {
-      return NextResponse.json({ ok: true, ignored: "no_text_or_sender" });
+    if (!incomingText.trim()) {
+      return NextResponse.json({ ok: true, ignored: "empty_text" });
     }
 
-    // Process query with assistant
-    const replyText = await processWhatsAppAssistantQuery(incomingText);
-
-    // Send reply back to user
-    await sendEvolutionWhatsApp({
-      to: senderNumber,
-      message: replyText,
+    // Delegate to assistant engine
+    const result = await handleInboundWhatsAppMessage({
+      messageId,
+      remoteJid,
+      senderPhone,
+      fromMe,
+      body: incomingText,
+      rawPayload: payload,
     });
 
-    return NextResponse.json({ ok: true, repliedTo: senderNumber });
+    return NextResponse.json({
+      ok: true,
+      messageId,
+      sender: senderPhone,
+      result,
+    });
   } catch (err) {
-    console.error("Evolution webhook error:", err);
+    console.error("Evolution webhook processing error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Webhook handler failed" },
       { status: 500 }

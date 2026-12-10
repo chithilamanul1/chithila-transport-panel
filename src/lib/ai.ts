@@ -194,3 +194,122 @@ export async function analyzeMessageWithAI(params: {
     return fallback;
   }
 }
+
+export interface AssistantParsedAction {
+  action:
+    | "CREATE_PASS"
+    | "ADD_PO"
+    | "INVOICE_PO"
+    | "SEND_DOCUMENTS"
+    | "REMINDER"
+    | "REMEMBER"
+    | "RECALL"
+    | "LIST_ADD"
+    | "LIST_VIEW"
+    | "TASK_ADD"
+    | "BRIEFING_TODAY"
+    | "UNPAID_SUMMARY"
+    | "CONVERSATIONAL_REPLY"
+    | "UNKNOWN";
+  confidence: number;
+  params: {
+    driverName?: string | null;
+    vehicleNumber?: string | null;
+    visitDate?: string | null;
+    poNumber?: string | null;
+    customer?: string | null;
+    reminderTitle?: string | null;
+    reminderDateStr?: string | null;
+    isCritical?: boolean | null;
+    fact?: string | null;
+    recallQuery?: string | null;
+    listItem?: string | null;
+    taskTitle?: string | null;
+    replyText?: string | null;
+  };
+  reason: string;
+}
+
+/**
+ * Uses OpenRouter LLM as the intelligent "Brain" for Seranex & Chithila Transport Assistant.
+ * Understands natural English, Sinhala, and Singlish messages, voice transcripts, and conversational queries.
+ */
+export async function parseAssistantBrainIntentWithAI(params: {
+  text: string;
+  senderName?: string;
+  isDad?: boolean;
+  model?: string;
+}): Promise<AssistantParsedAction | null> {
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  const chosenModel =
+    params.model?.trim() ||
+    process.env.OPENROUTER_MODEL?.trim() ||
+    "google/gemini-2.5-flash-lite";
+
+  const systemPrompt = `You are the AI brain for the Chithila Transport & Seranex Digital WhatsApp Assistant in Sri Lanka.
+The assistant serves company dispatchers (Dad, Admin, drivers). Users send instructions or questions in English, Sinhala, or Singlish (e.g. "Bandara heta 8993 ta pass ekak danna", "PO 4521 invoice karanna", "Advantis documents yawanna", "Remind me Friday to pay diesel", "What price did we give Nimal?", "Salli kiyak thiyenawada enna", "Ayubowan kohomada").
+
+Analyze the message and classify the intent into strict JSON with the following schema:
+{
+  "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "confidence": number between 0 and 1,
+  "params": {
+    "driverName": string | null,
+    "vehicleNumber": string | null,
+    "visitDate": string | null,
+    "poNumber": string | null,
+    "customer": string | null,
+    "reminderTitle": string | null,
+    "reminderDateStr": string | null,
+    "isCritical": boolean | null,
+    "fact": string | null,
+    "recallQuery": string | null,
+    "listItem": string | null,
+    "taskTitle": string | null,
+    "replyText": string | null
+  },
+  "reason": string
+}
+
+Return ONLY valid JSON. No markdown code blocks or extra text.`;
+
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+        "X-Title": "Chithila Transport AI Brain",
+      },
+      body: JSON.stringify({
+        model: chosenModel,
+        temperature: 0.1,
+        max_tokens: 300,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
+        ],
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!res.ok) return null;
+
+    const payload = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawContent = payload.choices?.[0]?.message?.content?.trim() || "";
+    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+
+    const parsed = JSON.parse(jsonMatch[0]) as AssistantParsedAction;
+    return parsed;
+  } catch (err) {
+    console.warn("[OpenRouter Brain Error]", err);
+    return null;
+  }
+}
+

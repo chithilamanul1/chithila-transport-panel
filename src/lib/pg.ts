@@ -66,6 +66,9 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
       `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT NULL`,
       `ALTER TABLE po_requests ADD COLUMN IF NOT EXISTS client_profile_id TEXT DEFAULT NULL`,
 
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS id_card TEXT DEFAULT NULL`,
+      `ALTER TABLE users ADD COLUMN IF NOT EXISTS nic_number TEXT DEFAULT NULL`,
+
       // Trip hires table and columns
       `CREATE TABLE IF NOT EXISTS trip_hires (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -240,7 +243,168 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
           longitude DOUBLE PRECISION,
           attributes JSONB DEFAULT '{}'::jsonb
         )`,
-        `CREATE INDEX IF NOT EXISTS idx_gps_events_vehicle_time ON gps_events (vehicle_no, event_time DESC)`
+        `CREATE INDEX IF NOT EXISTS idx_gps_events_vehicle_time ON gps_events (vehicle_no, event_time DESC)`,
+
+        // --- Sri Lanka Air Force Passes ---
+        `CREATE TABLE IF NOT EXISTS airforce_passes (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          pass_ref TEXT UNIQUE NOT NULL,
+          driver_name TEXT NOT NULL,
+          driver_id_card TEXT NOT NULL,
+          vehicle_number TEXT NOT NULL,
+          driver_phone TEXT,
+          visit_date DATE NOT NULL,
+          status TEXT NOT NULL DEFAULT 'DRAFT',
+          pdf_path TEXT,
+          pdf_filename TEXT,
+          email_to TEXT NOT NULL DEFAULT 'passofficebia@gmail.com',
+          email_subject TEXT NOT NULL DEFAULT 'Day pass Approvel',
+          emailed_at TIMESTAMPTZ,
+          created_by TEXT NOT NULL DEFAULT 'Admin',
+          approved_by TEXT,
+          notes TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_airforce_passes_date ON airforce_passes (visit_date DESC)`,
+        `CREATE INDEX IF NOT EXISTS idx_airforce_passes_vehicle ON airforce_passes (vehicle_number)`,
+
+        // --- Immutable Audit Logs (PDPA & Operations) ---
+        `CREATE TABLE IF NOT EXISTS audit_logs (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          actor_id TEXT NOT NULL,
+          actor_name TEXT NOT NULL,
+          action TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+          ip_address TEXT,
+          channel TEXT NOT NULL DEFAULT 'WEB',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC)`,
+
+        // --- WhatsApp Inbound Message Logs & Deduplication ---
+        `CREATE TABLE IF NOT EXISTS wa_messages (
+          message_id VARCHAR(128) PRIMARY KEY,
+          remote_jid VARCHAR(128) NOT NULL,
+          sender_phone VARCHAR(32) NOT NULL,
+          from_me BOOLEAN NOT NULL DEFAULT FALSE,
+          message_type VARCHAR(32) NOT NULL DEFAULT 'text',
+          body TEXT,
+          media_url TEXT,
+          raw_payload JSONB,
+          processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_wa_messages_sender ON wa_messages (sender_phone, processed_at DESC)`,
+
+        // --- WhatsApp Pending Actions (1 Confirm / 2 Edit / 3 Cancel) ---
+        `CREATE TABLE IF NOT EXISTS pending_actions (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          phone TEXT NOT NULL,
+          user_id TEXT,
+          action_type TEXT NOT NULL,
+          payload JSONB NOT NULL,
+          step TEXT NOT NULL DEFAULT 'CONFIRM',
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          expires_at TIMESTAMPTZ NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_pending_actions_phone ON pending_actions (phone, status)`,
+
+        // --- Smart Reminders (Personal & Remind Others) ---
+        `CREATE TABLE IF NOT EXISTS reminders (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          creator_id TEXT NOT NULL,
+          creator_name TEXT NOT NULL DEFAULT 'User',
+          target_user_id TEXT,
+          target_phone TEXT,
+          title TEXT NOT NULL,
+          remind_at TIMESTAMPTZ NOT NULL,
+          rrule TEXT,
+          snoozed_until TIMESTAMPTZ,
+          is_critical BOOLEAN NOT NULL DEFAULT FALSE,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          escalated_to_sms BOOLEAN NOT NULL DEFAULT FALSE,
+          acknowledged_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (remind_at, status)`,
+
+        // --- Memory Bubbles & Second Brain ---
+        `CREATE TABLE IF NOT EXISTS memory_bubbles (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL,
+          color TEXT DEFAULT '#3b82f6',
+          icon TEXT DEFAULT 'folder',
+          is_shared BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE TABLE IF NOT EXISTS bubble_members (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          bubble_id UUID NOT NULL REFERENCES memory_bubbles(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL,
+          permission TEXT NOT NULL DEFAULT 'VIEW',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE(bubble_id, user_id)
+        )`,
+        `CREATE TABLE IF NOT EXISTS memories (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_id TEXT NOT NULL,
+          bubble_id UUID REFERENCES memory_bubbles(id) ON DELETE SET NULL,
+          source_type TEXT NOT NULL DEFAULT 'TEXT',
+          content_text TEXT NOT NULL,
+          summary TEXT,
+          extracted_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+          source_url TEXT,
+          media_path TEXT,
+          is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_memories_owner ON memories (owner_id)`,
+
+        // --- User Lists & Kanban Tasks ---
+        `CREATE TABLE IF NOT EXISTS user_lists (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_id TEXT NOT NULL,
+          bubble_id UUID REFERENCES memory_bubbles(id) ON DELETE SET NULL,
+          title TEXT NOT NULL,
+          is_shared BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE TABLE IF NOT EXISTS user_list_items (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          list_id UUID NOT NULL REFERENCES user_lists(id) ON DELETE CASCADE,
+          item_text TEXT NOT NULL,
+          is_checked BOOLEAN NOT NULL DEFAULT FALSE,
+          position INTEGER NOT NULL DEFAULT 0,
+          checked_by TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE TABLE IF NOT EXISTS task_boards (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          owner_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          is_shared BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+        `CREATE TABLE IF NOT EXISTS user_tasks (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          board_id UUID NOT NULL REFERENCES task_boards(id) ON DELETE CASCADE,
+          owner_id TEXT NOT NULL,
+          assignee_id TEXT,
+          title TEXT NOT NULL,
+          column_status TEXT NOT NULL DEFAULT 'QUEUE',
+          due_date TIMESTAMPTZ,
+          priority TEXT NOT NULL DEFAULT 'MEDIUM',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`
       ];
 
       for (const stmt of statements) {

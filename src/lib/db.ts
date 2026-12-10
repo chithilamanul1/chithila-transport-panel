@@ -5,6 +5,9 @@ import { getMongoDb } from "./mongo";
 import { getPgPool } from "./pg";
 import { getSupabaseAdmin } from "./supabase";
 import type {
+  AirforcePassRecord,
+  AuditChannel,
+  AuditLogRecord,
   ClientProfile,
   CompanySettings,
   DocType,
@@ -18,12 +21,25 @@ import type {
   PORequestRecord,
   POStatus,
   PaymentStatus,
+  PendingActionRecord,
+  PendingActionStatus,
   PortalUser,
   RefLookupBundle,
   SubmissionLogRecord,
   TripHireRecord,
   UserRole,
+  WaMessageRecord,
   WhatsAppMessageLog,
+  ReminderRecord,
+  ReminderStatus,
+  MemoryRecord,
+  MemorySourceType,
+  UserListRecord,
+  UserListItemRecord,
+  TaskBoardRecord,
+  UserTaskRecord,
+  KanbanColumnStatus,
+  TaskPriority,
 } from "./types";
 
 interface LocalStore {
@@ -38,6 +54,16 @@ interface LocalStore {
   submission_logs: SubmissionLogRecord[];
   client_profiles?: ClientProfile[];
   driver_batta_logs?: DriverBattaRecord[];
+  airforce_passes?: AirforcePassRecord[];
+  audit_logs?: AuditLogRecord[];
+  wa_messages?: WaMessageRecord[];
+  pending_actions?: PendingActionRecord[];
+  reminders?: ReminderRecord[];
+  memory_bubbles?: any[];
+  memories?: MemoryRecord[];
+  user_lists?: UserListRecord[];
+  user_tasks?: UserTaskRecord[];
+  task_boards?: TaskBoardRecord[];
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -98,7 +124,7 @@ export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
   },
 ];
 
-const DEFAULT_SETTINGS: CompanySettings = {
+export const DEFAULT_SETTINGS: CompanySettings = {
   id: "default",
   company_name: "CHITHILA TRANSPORT SERVICE",
   signatory_name: "Chithila Manul",
@@ -113,7 +139,7 @@ const DEFAULT_SETTINGS: CompanySettings = {
   accent_color: "#1d4ed8",
   include_doc_list_in_email: true,
   ai_enabled: true,
-  openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
+  openrouter_model: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash-lite",
   whatsapp_notify_numbers: "0775220563",
   invoice_cheque_payee: "V.H.L. Gunasekara",
   next_transport_ref_seq: 19,
@@ -181,6 +207,16 @@ async function readLocalStore(): Promise<LocalStore> {
           ? parsed.client_profiles
           : DEFAULT_CLIENT_PROFILES,
       driver_batta_logs: parsed.driver_batta_logs || [],
+      airforce_passes: parsed.airforce_passes || [],
+      audit_logs: parsed.audit_logs || [],
+      wa_messages: parsed.wa_messages || [],
+      pending_actions: parsed.pending_actions || [],
+      reminders: parsed.reminders || [],
+      memory_bubbles: parsed.memory_bubbles || [],
+      memories: parsed.memories || [],
+      user_lists: parsed.user_lists || [],
+      user_tasks: parsed.user_tasks || [],
+      task_boards: parsed.task_boards || [],
     };
   } catch {
     return {
@@ -195,6 +231,16 @@ async function readLocalStore(): Promise<LocalStore> {
       submission_logs: [],
       client_profiles: DEFAULT_CLIENT_PROFILES,
       driver_batta_logs: [],
+      airforce_passes: [],
+      audit_logs: [],
+      wa_messages: [],
+      pending_actions: [],
+      reminders: [],
+      memory_bubbles: [],
+      memories: [],
+      user_lists: [],
+      user_tasks: [],
+      task_boards: [],
     };
   }
 }
@@ -3550,5 +3596,843 @@ export async function lookupByReferenceNumber(
     const aExact = normalizeTransportRefKey(a.transportRefNo) === qNorm ? 0 : 1;
     const bExact = normalizeTransportRefKey(b.transportRefNo) === qNorm ? 0 : 1;
     return aExact - bExact;
+  });
+}
+
+// ============================================================================
+// Sri Lanka Air Force Passes & Audit Log Operations
+// ============================================================================
+
+export async function createAirforcePass(
+  params: Omit<AirforcePassRecord, "id" | "created_at" | "updated_at">
+): Promise<AirforcePassRecord> {
+  const pg = getPgPool();
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  const record: AirforcePassRecord = {
+    id,
+    pass_ref: params.pass_ref,
+    driver_name: params.driver_name,
+    driver_id_card: params.driver_id_card,
+    vehicle_number: params.vehicle_number,
+    driver_phone: params.driver_phone ?? null,
+    visit_date: params.visit_date,
+    status: params.status || "DRAFT",
+    pdf_path: params.pdf_path ?? null,
+    pdf_filename: params.pdf_filename ?? null,
+    email_to: params.email_to || "passofficebia@gmail.com",
+    email_subject: params.email_subject || "Day pass Approvel",
+    emailed_at: params.emailed_at ?? null,
+    created_by: params.created_by || "Admin",
+    approved_by: params.approved_by ?? null,
+    notes: params.notes ?? null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO airforce_passes (
+          id, pass_ref, driver_name, driver_id_card, vehicle_number, driver_phone,
+          visit_date, status, pdf_path, pdf_filename, email_to, email_subject,
+          emailed_at, created_by, approved_by, notes, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ON CONFLICT (pass_ref) DO UPDATE SET
+          driver_name = EXCLUDED.driver_name,
+          driver_id_card = EXCLUDED.driver_id_card,
+          vehicle_number = EXCLUDED.vehicle_number,
+          driver_phone = EXCLUDED.driver_phone,
+          visit_date = EXCLUDED.visit_date,
+          status = EXCLUDED.status,
+          pdf_path = EXCLUDED.pdf_path,
+          pdf_filename = EXCLUDED.pdf_filename,
+          updated_at = NOW()`,
+        [
+          record.id,
+          record.pass_ref,
+          record.driver_name,
+          record.driver_id_card,
+          record.vehicle_number,
+          record.driver_phone,
+          record.visit_date,
+          record.status,
+          record.pdf_path,
+          record.pdf_filename,
+          record.email_to,
+          record.email_subject,
+          record.emailed_at,
+          record.created_by,
+          record.approved_by,
+          record.notes,
+          record.created_at,
+          record.updated_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres insert airforce_passes failed, writing to local fallback:", err);
+    }
+  }
+
+  // Also update local JSON store for dev fallback
+  await mutateLocalStore((store) => {
+    store.airforce_passes = store.airforce_passes || [];
+    const existingIdx = store.airforce_passes.findIndex((p) => p.pass_ref === record.pass_ref);
+    if (existingIdx >= 0) {
+      store.airforce_passes[existingIdx] = record;
+    } else {
+      store.airforce_passes.unshift(record);
+    }
+  });
+
+  return record;
+}
+
+export async function listAirforcePasses(limit: number = 100): Promise<AirforcePassRecord[]> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(
+        `SELECT * FROM airforce_passes ORDER BY visit_date DESC, created_at DESC LIMIT $1`,
+        [limit]
+      );
+      if (res.rows.length) {
+        return res.rows.map((row) => ({
+          ...row,
+          visit_date: row.visit_date instanceof Date ? row.visit_date.toISOString().slice(0, 10) : String(row.visit_date),
+          created_at: new Date(row.created_at).toISOString(),
+          updated_at: new Date(row.updated_at).toISOString(),
+          emailed_at: row.emailed_at ? new Date(row.emailed_at).toISOString() : null,
+        }));
+      }
+    } catch (err) {
+      console.warn("Postgres list airforce_passes failed, using local store:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  return (store.airforce_passes || []).slice(0, limit);
+}
+
+export async function getAirforcePassById(id: string): Promise<AirforcePassRecord | null> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(
+        `SELECT * FROM airforce_passes WHERE id::text = $1 OR pass_ref = $1 LIMIT 1`,
+        [id]
+      );
+      if (res.rows.length) {
+        const row = res.rows[0];
+        return {
+          ...row,
+          visit_date: row.visit_date instanceof Date ? row.visit_date.toISOString().slice(0, 10) : String(row.visit_date),
+          created_at: new Date(row.created_at).toISOString(),
+          updated_at: new Date(row.updated_at).toISOString(),
+          emailed_at: row.emailed_at ? new Date(row.emailed_at).toISOString() : null,
+        };
+      }
+    } catch (err) {
+      console.warn("Postgres getAirforcePassById failed, using local store:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  return (store.airforce_passes || []).find((p) => p.id === id || p.pass_ref === id) || null;
+}
+
+export async function updateAirforcePassStatus(
+  id: string,
+  status: AirforcePassRecord["status"],
+  extra?: Partial<AirforcePassRecord>
+): Promise<AirforcePassRecord | null> {
+  const existing = await getAirforcePassById(id);
+  if (!existing) return null;
+
+  const updated: AirforcePassRecord = {
+    ...existing,
+    ...extra,
+    status,
+    updated_at: new Date().toISOString(),
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `UPDATE airforce_passes SET
+          status = $1,
+          pdf_path = COALESCE($2, pdf_path),
+          pdf_filename = COALESCE($3, pdf_filename),
+          emailed_at = COALESCE($4, emailed_at),
+          approved_by = COALESCE($5, approved_by),
+          notes = COALESCE($6, notes),
+          updated_at = NOW()
+        WHERE id::text = $7 OR pass_ref = $7`,
+        [
+          updated.status,
+          updated.pdf_path,
+          updated.pdf_filename,
+          updated.emailed_at,
+          updated.approved_by,
+          updated.notes,
+          id,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres updateAirforcePassStatus failed:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.airforce_passes = store.airforce_passes || [];
+    const idx = store.airforce_passes.findIndex((p) => p.id === existing.id);
+    if (idx >= 0) {
+      store.airforce_passes[idx] = updated;
+    }
+  });
+
+  return updated;
+}
+
+export async function logAudit(
+  entry: Omit<AuditLogRecord, "id" | "created_at">
+): Promise<AuditLogRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  const record: AuditLogRecord = {
+    id,
+    actor_id: entry.actor_id,
+    actor_name: entry.actor_name,
+    action: entry.action,
+    target_type: entry.target_type,
+    target_id: entry.target_id,
+    metadata: entry.metadata || {},
+    ip_address: entry.ip_address ?? null,
+    channel: entry.channel || "WEB",
+    created_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO audit_logs (
+          id, actor_id, actor_name, action, target_type, target_id, metadata, ip_address, channel, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          record.id,
+          record.actor_id,
+          record.actor_name,
+          record.action,
+          record.target_type,
+          record.target_id,
+          JSON.stringify(record.metadata),
+          record.ip_address,
+          record.channel,
+          record.created_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres logAudit failed:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.audit_logs = store.audit_logs || [];
+    store.audit_logs.unshift(record);
+    if (store.audit_logs.length > 500) {
+      store.audit_logs = store.audit_logs.slice(0, 500);
+    }
+  });
+
+  return record;
+}
+
+export async function isWaMessageDuplicate(messageId: string): Promise<boolean> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query("SELECT message_id FROM wa_messages WHERE message_id = $1", [messageId]);
+      return res.rows.length > 0;
+    } catch (err) {
+      console.warn("Postgres isWaMessageDuplicate query error:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  return Boolean(store.wa_messages?.some((m) => m.message_id === messageId));
+}
+
+export async function recordWaMessage(entry: {
+  messageId: string;
+  remoteJid: string;
+  senderPhone: string;
+  fromMe: boolean;
+  messageType?: string;
+  body?: string;
+  mediaUrl?: string;
+  rawPayload?: any;
+}): Promise<void> {
+  const record: WaMessageRecord = {
+    message_id: entry.messageId,
+    remote_jid: entry.remoteJid,
+    sender_phone: entry.senderPhone,
+    from_me: entry.fromMe,
+    message_type: entry.messageType || "text",
+    body: entry.body ?? null,
+    media_url: entry.mediaUrl ?? null,
+    raw_payload: entry.rawPayload ?? null,
+    processed_at: new Date().toISOString(),
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO wa_messages (
+          message_id, remote_jid, sender_phone, from_me, message_type, body, media_url, raw_payload, processed_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        ON CONFLICT (message_id) DO NOTHING`,
+        [
+          record.message_id,
+          record.remote_jid,
+          record.sender_phone,
+          record.from_me,
+          record.message_type,
+          record.body,
+          record.media_url,
+          record.raw_payload ? JSON.stringify(record.raw_payload) : null,
+          record.processed_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres recordWaMessage insert error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.wa_messages = store.wa_messages || [];
+    if (!store.wa_messages.some((m) => m.message_id === record.message_id)) {
+      store.wa_messages.unshift(record);
+      if (store.wa_messages.length > 1000) {
+        store.wa_messages = store.wa_messages.slice(0, 1000);
+      }
+    }
+  });
+}
+
+export async function createPendingAction(entry: {
+  phone: string;
+  userId?: string | null;
+  actionType: string;
+  payload: Record<string, any>;
+  step?: string;
+  expiresInMinutes?: number;
+}): Promise<PendingActionRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + (entry.expiresInMinutes || 15) * 60 * 1000);
+
+  const record: PendingActionRecord = {
+    id,
+    phone: entry.phone,
+    user_id: entry.userId || null,
+    action_type: entry.actionType,
+    payload: entry.payload,
+    step: entry.step || "CONFIRM",
+    status: "PENDING",
+    expires_at: expiresAt.toISOString(),
+    created_at: now.toISOString(),
+    updated_at: now.toISOString(),
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      // Cancel previous pending actions for this phone
+      await pg.query(
+        `UPDATE pending_actions SET status = 'CANCELLED', updated_at = NOW() WHERE phone = $1 AND status = 'PENDING'`,
+        [record.phone]
+      );
+
+      await pg.query(
+        `INSERT INTO pending_actions (
+          id, phone, user_id, action_type, payload, step, status, expires_at, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          record.id,
+          record.phone,
+          record.user_id,
+          record.action_type,
+          JSON.stringify(record.payload),
+          record.step,
+          record.status,
+          record.expires_at,
+          record.created_at,
+          record.updated_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres createPendingAction error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.pending_actions = store.pending_actions || [];
+    for (const a of store.pending_actions) {
+      if (a.phone === record.phone && a.status === "PENDING") {
+        a.status = "CANCELLED";
+      }
+    }
+    store.pending_actions.unshift(record);
+    if (store.pending_actions.length > 200) {
+      store.pending_actions = store.pending_actions.slice(0, 200);
+    }
+  });
+
+  return record;
+}
+
+export async function getActivePendingAction(phone: string): Promise<PendingActionRecord | null> {
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(
+        `SELECT * FROM pending_actions
+         WHERE phone = $1 AND status = 'PENDING' AND expires_at > NOW()
+         ORDER BY created_at DESC LIMIT 1`,
+        [phone]
+      );
+      if (res.rows[0]) {
+        const row = res.rows[0];
+        return {
+          id: row.id,
+          phone: row.phone,
+          user_id: row.user_id,
+          action_type: row.action_type,
+          payload: typeof row.payload === "string" ? JSON.parse(row.payload) : (row.payload || {}),
+          step: row.step,
+          status: row.status,
+          expires_at: typeof row.expires_at === "string" ? row.expires_at : row.expires_at?.toISOString?.(),
+          created_at: typeof row.created_at === "string" ? row.created_at : row.created_at?.toISOString?.(),
+          updated_at: typeof row.updated_at === "string" ? row.updated_at : row.updated_at?.toISOString?.(),
+        };
+      }
+    } catch (err) {
+      console.warn("Postgres getActivePendingAction error:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  const nowIso = new Date().toISOString();
+  return (
+    store.pending_actions?.find(
+      (a) => a.phone === phone && a.status === "PENDING" && a.expires_at > nowIso
+    ) || null
+  );
+}
+
+export async function updatePendingActionStatus(id: string, status: PendingActionStatus): Promise<void> {
+  const now = new Date().toISOString();
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `UPDATE pending_actions SET status = $1, updated_at = NOW() WHERE id = $2`,
+        [status, id]
+      );
+    } catch (err) {
+      console.warn("Postgres updatePendingActionStatus error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.pending_actions = store.pending_actions || [];
+    const item = store.pending_actions.find((a) => a.id === id);
+    if (item) {
+      item.status = status;
+      item.updated_at = now;
+    }
+  });
+}
+
+export async function findUserByPhone(phone: string): Promise<PortalUser | null> {
+  const digits = phone.replace(/\D/g, "");
+  if (!digits) return null;
+
+  const clean94 = digits.startsWith("0") && digits.length === 10 ? `94${digits.slice(1)}` : digits;
+  const clean0 = digits.startsWith("94") && digits.length === 11 ? `0${digits.slice(2)}` : digits;
+
+  const users = await listUsers();
+  for (const user of users) {
+    if (!user.phone) continue;
+    const uDigits = user.phone.replace(/\D/g, "");
+    if (uDigits === digits || uDigits === clean94 || uDigits === clean0) {
+      return user;
+    }
+    if (uDigits.length >= 9 && digits.length >= 9 && uDigits.slice(-9) === digits.slice(-9)) {
+      return user;
+    }
+  }
+  return null;
+}
+
+// ============================================================================
+// Memorae Second Brain Operations: Reminders, Memories, Lists, Kanban Tasks
+// ============================================================================
+
+export async function createReminder(
+  params: Omit<ReminderRecord, "id" | "created_at" | "updated_at">
+): Promise<ReminderRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  const record: ReminderRecord = {
+    id,
+    creator_id: params.creator_id,
+    creator_name: params.creator_name,
+    target_user_id: params.target_user_id ?? null,
+    target_phone: params.target_phone ?? null,
+    title: params.title,
+    remind_at: params.remind_at,
+    rrule: params.rrule ?? null,
+    snoozed_until: params.snoozed_until ?? null,
+    is_critical: Boolean(params.is_critical),
+    status: params.status || "PENDING",
+    escalated_to_sms: Boolean(params.escalated_to_sms),
+    acknowledged_at: params.acknowledged_at ?? null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO reminders (
+          id, creator_id, creator_name, target_user_id, target_phone, title, remind_at,
+          rrule, snoozed_until, is_critical, status, escalated_to_sms, acknowledged_at,
+          created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [
+          record.id,
+          record.creator_id,
+          record.creator_name,
+          record.target_user_id,
+          record.target_phone,
+          record.title,
+          record.remind_at,
+          record.rrule,
+          record.snoozed_until,
+          record.is_critical,
+          record.status,
+          record.escalated_to_sms,
+          record.acknowledged_at,
+          record.created_at,
+          record.updated_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres createReminder error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.reminders = store.reminders || [];
+    store.reminders.unshift(record);
+  });
+
+  return record;
+}
+
+export async function getDueReminders(): Promise<ReminderRecord[]> {
+  const now = new Date().toISOString();
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const res = await pg.query(
+        `SELECT * FROM reminders
+         WHERE status = 'PENDING' AND (remind_at <= NOW() OR (snoozed_until IS NOT NULL AND snoozed_until <= NOW()))
+         ORDER BY remind_at ASC`
+      );
+      if (res.rows.length) {
+        return res.rows.map((r) => ({
+          ...r,
+          remind_at: typeof r.remind_at === "string" ? r.remind_at : r.remind_at?.toISOString?.(),
+          snoozed_until: typeof r.snoozed_until === "string" ? r.snoozed_until : r.snoozed_until?.toISOString?.(),
+          acknowledged_at: typeof r.acknowledged_at === "string" ? r.acknowledged_at : r.acknowledged_at?.toISOString?.(),
+          created_at: typeof r.created_at === "string" ? r.created_at : r.created_at?.toISOString?.(),
+          updated_at: typeof r.updated_at === "string" ? r.updated_at : r.updated_at?.toISOString?.(),
+        }));
+      }
+    } catch (err) {
+      console.warn("Postgres getDueReminders error:", err);
+    }
+  }
+
+  const store = await readLocalStore();
+  return (store.reminders || []).filter(
+    (r) =>
+      r.status === "PENDING" &&
+      (r.remind_at <= now || (r.snoozed_until && r.snoozed_until <= now))
+  );
+}
+
+export async function updateReminderStatus(
+  id: string,
+  status: ReminderStatus,
+  patch?: Partial<ReminderRecord>
+): Promise<void> {
+  const now = new Date().toISOString();
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `UPDATE reminders SET
+          status = $1,
+          snoozed_until = COALESCE($2, snoozed_until),
+          escalated_to_sms = COALESCE($3, escalated_to_sms),
+          acknowledged_at = COALESCE($4, acknowledged_at),
+          updated_at = NOW()
+         WHERE id = $5`,
+        [status, patch?.snoozed_until ?? null, patch?.escalated_to_sms ?? null, patch?.acknowledged_at ?? null, id]
+      );
+    } catch (err) {
+      console.warn("Postgres updateReminderStatus error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.reminders = store.reminders || [];
+    const item = store.reminders.find((r) => r.id === id);
+    if (item) {
+      item.status = status;
+      if (patch?.snoozed_until !== undefined) item.snoozed_until = patch.snoozed_until;
+      if (patch?.escalated_to_sms !== undefined) item.escalated_to_sms = patch.escalated_to_sms;
+      if (patch?.acknowledged_at !== undefined) item.acknowledged_at = patch.acknowledged_at;
+      item.updated_at = now;
+    }
+  });
+}
+
+export async function listUserReminders(userIdOrPhone: string): Promise<ReminderRecord[]> {
+  const store = await readLocalStore();
+  return (store.reminders || []).filter(
+    (r) => r.creator_id === userIdOrPhone || r.target_user_id === userIdOrPhone || r.target_phone === userIdOrPhone
+  );
+}
+
+export async function createMemory(
+  params: Omit<MemoryRecord, "id" | "created_at" | "updated_at">
+): Promise<MemoryRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  const record: MemoryRecord = {
+    id,
+    owner_id: params.owner_id,
+    bubble_id: params.bubble_id ?? null,
+    source_type: params.source_type || "TEXT",
+    content_text: params.content_text,
+    summary: params.summary ?? null,
+    extracted_metadata: params.extracted_metadata || {},
+    source_url: params.source_url ?? null,
+    media_path: params.media_path ?? null,
+    is_archived: Boolean(params.is_archived),
+    created_at: now,
+    updated_at: now,
+  };
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      await pg.query(
+        `INSERT INTO memories (
+          id, owner_id, bubble_id, source_type, content_text, summary,
+          extracted_metadata, source_url, media_path, is_archived, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [
+          record.id,
+          record.owner_id,
+          record.bubble_id,
+          record.source_type,
+          record.content_text,
+          record.summary,
+          JSON.stringify(record.extracted_metadata),
+          record.source_url,
+          record.media_path,
+          record.is_archived,
+          record.created_at,
+          record.updated_at,
+        ]
+      );
+    } catch (err) {
+      console.warn("Postgres createMemory error:", err);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.memories = store.memories || [];
+    store.memories.unshift(record);
+  });
+
+  return record;
+}
+
+export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const store = await readLocalStore();
+  return (store.memories || []).filter((m) => {
+    if (m.owner_id !== ownerId || m.is_archived) return false;
+    const text = `${m.content_text} ${m.summary || ""}`.toLowerCase();
+    return terms.some((t) => text.includes(t));
+  });
+}
+
+export async function getUserOrCreateList(ownerId: string, title = "To-Do List"): Promise<UserListRecord> {
+  const store = await readLocalStore();
+  store.user_lists = store.user_lists || [];
+  let existing = store.user_lists.find((l) => l.owner_id === ownerId && l.title.toLowerCase() === title.toLowerCase());
+  if (!existing) {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    existing = {
+      id,
+      owner_id: ownerId,
+      title,
+      is_shared: false,
+      items: [],
+      created_at: now,
+    };
+    await mutateLocalStore((s) => {
+      s.user_lists = s.user_lists || [];
+      s.user_lists.push(existing!);
+    });
+  }
+  return existing;
+}
+
+export async function addListItem(listId: string, itemText: string): Promise<UserListItemRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const newItem: UserListItemRecord = {
+    id,
+    list_id: listId,
+    item_text: itemText,
+    is_checked: false,
+    position: 0,
+    created_at: now,
+  };
+
+  await mutateLocalStore((store) => {
+    store.user_lists = store.user_lists || [];
+    const list = store.user_lists.find((l) => l.id === listId);
+    if (list) {
+      list.items = list.items || [];
+      newItem.position = list.items.length;
+      list.items.push(newItem);
+    }
+  });
+
+  return newItem;
+}
+
+export async function getUserOrCreateTaskBoard(ownerId: string): Promise<TaskBoardRecord> {
+  const store = await readLocalStore();
+  const boards = store.task_boards || [];
+  let board = boards.find((b: TaskBoardRecord) => b.owner_id === ownerId);
+  if (!board) {
+    board = {
+      id: crypto.randomUUID(),
+      owner_id: ownerId,
+      title: "Chithila & Seranex Action Board",
+      is_shared: false,
+      created_at: new Date().toISOString(),
+    };
+    await mutateLocalStore((s) => {
+      s.task_boards = s.task_boards || [];
+      s.task_boards.push(board!);
+    });
+  }
+  return board;
+}
+
+export async function createUserTask(params: {
+  boardId: string;
+  ownerId: string;
+  title: string;
+  columnStatus?: KanbanColumnStatus;
+  dueDate?: string;
+  priority?: TaskPriority;
+}): Promise<UserTaskRecord> {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  const record: UserTaskRecord = {
+    id,
+    board_id: params.boardId,
+    owner_id: params.ownerId,
+    title: params.title,
+    column_status: params.columnStatus || "QUEUE",
+    due_date: params.dueDate ?? null,
+    priority: params.priority || "MEDIUM",
+    created_at: now,
+    updated_at: now,
+  };
+
+  await mutateLocalStore((store) => {
+    store.user_tasks = store.user_tasks || [];
+    store.user_tasks.unshift(record);
+  });
+
+  return record;
+}
+
+export async function listUserTasks(
+  ownerId: string,
+  columnStatus?: KanbanColumnStatus
+): Promise<UserTaskRecord[]> {
+  const store = await readLocalStore();
+  return (store.user_tasks || []).filter(
+    (t) => t.owner_id === ownerId && (!columnStatus || t.column_status === columnStatus)
+  );
+}
+
+export async function listAllMemories(ownerId?: string): Promise<MemoryRecord[]> {
+  const store = await readLocalStore();
+  return (store.memories || []).filter(
+    (m) => (!ownerId || m.owner_id === ownerId) && !m.is_archived
+  );
+}
+
+export async function listAllLists(ownerId: string): Promise<UserListRecord[]> {
+  const store = await readLocalStore();
+  return (store.user_lists || []).filter((l) => l.owner_id === ownerId || l.is_shared);
+}
+
+export async function toggleListItem(listId: string, itemId: string, isChecked: boolean): Promise<void> {
+  await mutateLocalStore((store) => {
+    store.user_lists = store.user_lists || [];
+    const list = store.user_lists.find((l) => l.id === listId);
+    if (list && list.items) {
+      const item = list.items.find((i) => i.id === itemId);
+      if (item) {
+        item.is_checked = isChecked;
+      }
+    }
+  });
+}
+
+export async function updateTaskColumn(taskId: string, columnStatus: KanbanColumnStatus): Promise<void> {
+  await mutateLocalStore((store) => {
+    store.user_tasks = store.user_tasks || [];
+    const task = store.user_tasks.find((t) => t.id === taskId);
+    if (task) {
+      task.column_status = columnStatus;
+      task.updated_at = new Date().toISOString();
+    }
   });
 }

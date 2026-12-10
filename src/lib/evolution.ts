@@ -495,6 +495,85 @@ export async function sendEvolutionWhatsApp(params: EvolutionSendTextParams): Pr
   });
 }
 
+export interface EvolutionSendMediaParams {
+  to: string;
+  mediaBuffer?: Buffer;
+  mediaBase64?: string;
+  mediaUrl?: string;
+  fileName: string;
+  caption?: string;
+  mimeType?: string;
+}
+
+/**
+ * Sends a PDF document or image attachment via Evolution API v2
+ */
+export async function sendEvolutionMedia(params: EvolutionSendMediaParams): Promise<{ ok: boolean; error?: string; messageId?: string }> {
+  const { apiUrl, apiKey, instance, enabled } = await getEvolutionConfig();
+
+  const targetNumber = canonicalSriLankaNumber(params.to) || params.to.replace(/\D/g, "");
+  if (!targetNumber) {
+    return { ok: false, error: "Invalid target phone number" };
+  }
+
+  const mimeType = params.mimeType || "application/pdf";
+  const mediaType = mimeType.startsWith("image/") ? "image" : "document";
+
+  let mediaPayload = params.mediaUrl;
+  if (!mediaPayload) {
+    let base64 = params.mediaBase64;
+    if (!base64 && params.mediaBuffer) {
+      base64 = params.mediaBuffer.toString("base64");
+    }
+    if (base64) {
+      mediaPayload = base64.startsWith("data:") ? base64 : `data:${mimeType};base64,${base64}`;
+    }
+  }
+
+  if (!mediaPayload) {
+    return { ok: false, error: "No media payload provided" };
+  }
+
+  if (apiUrl && apiKey && enabled !== false) {
+    try {
+      const res = await fetch(`${apiUrl}/message/sendMedia/${instance}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: apiKey,
+        },
+        body: JSON.stringify({
+          number: targetNumber,
+          mediatype: mediaType,
+          mimetype: mimeType,
+          caption: params.caption || "",
+          fileName: params.fileName,
+          media: mediaPayload,
+          options: {
+            delay: 1500,
+            presence: "composing",
+          },
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return { ok: true, messageId: data?.key?.id || data?.id };
+      }
+
+      console.warn("Evolution API sendMedia error:", data?.message || res.statusText);
+      return { ok: false, error: data?.message || `Failed with status ${res.status}` };
+    } catch (err) {
+      console.error("Evolution API sendMedia request exception:", err);
+      return { ok: false, error: err instanceof Error ? err.message : "Media dispatch failed" };
+    }
+  }
+
+  console.log(`[SIMULATED MEDIA] Sending ${params.fileName} to ${targetNumber}`);
+  return { ok: true, messageId: `sim-media-${Date.now()}` };
+}
+
 /**
  * Parses user text message and returns instant assistant response
  */

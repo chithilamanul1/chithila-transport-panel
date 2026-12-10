@@ -63,6 +63,8 @@ export interface PortalUser {
   phone: string | null;
   role: UserRole;
   assigned_vehicle: string | null;
+  id_card?: string | null;
+  nic_number?: string | null;
   pin_hash: string;
   is_active: boolean;
   created_at: string;
@@ -474,4 +476,165 @@ export interface GpsEventReport {
   latitude: number;
   longitude: number;
   attributes: any;
+}
+
+// --- Air Force Pass Types ---
+export type AirforcePassStatus = "DRAFT" | "PDF_READY" | "EMAILED" | "CANCELLED";
+
+export interface AirforcePassRecord {
+  id: string;
+  pass_ref: string;
+  driver_name: string;
+  driver_id_card: string;
+  vehicle_number: string;
+  driver_phone?: string | null;
+  visit_date: string; // YYYY-MM-DD
+  status: AirforcePassStatus;
+  pdf_path?: string | null;
+  pdf_filename?: string | null;
+  email_to: string;
+  email_subject: string;
+  emailed_at?: string | null;
+  created_by: string;
+  approved_by?: string | null;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// --- Audit Log Types ---
+export type AuditChannel = "WEB" | "WHATSAPP" | "CRON" | "SYSTEM";
+
+export interface AuditLogRecord {
+  id: string;
+  actor_id: string;
+  actor_name: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  metadata?: Record<string, any>;
+  ip_address?: string | null;
+  channel: AuditChannel;
+  created_at: string;
+}
+
+// --- WhatsApp Pending Action Types ---
+export interface WaMessageRecord {
+  message_id: string;
+  remote_jid: string;
+  sender_phone: string;
+  from_me: boolean;
+  message_type: string;
+  body?: string | null;
+  media_url?: string | null;
+  raw_payload?: Record<string, any> | null;
+  processed_at: string;
+}
+
+export type PendingActionStatus = "PENDING" | "CONFIRMED" | "CANCELLED" | "EXPIRED";
+
+export interface PendingActionRecord {
+  id: string;
+  phone: string;
+  user_id?: string | null;
+  action_type: string;
+  payload: Record<string, any>;
+  step: string;
+  status: PendingActionStatus;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// --- Memorae Second Brain Types ---
+export type ReminderStatus = "PENDING" | "NOTIFIED" | "ACKNOWLEDGED" | "SNOOZED" | "CANCELLED";
+
+export interface ReminderRecord {
+  id: string;
+  creator_id: string;
+  creator_name: string;
+  target_user_id?: string | null;
+  target_phone?: string | null;
+  title: string;
+  remind_at: string;
+  rrule?: string | null;
+  snoozed_until?: string | null;
+  is_critical: boolean;
+  status: ReminderStatus;
+  escalated_to_sms: boolean;
+  acknowledged_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryBubbleRecord {
+  id: string;
+  owner_id: string;
+  name: string;
+  slug: string;
+  color?: string | null;
+  icon?: string | null;
+  is_shared: boolean;
+  created_at: string;
+}
+
+export type MemorySourceType = "TEXT" | "VOICE" | "IMAGE" | "PDF" | "URL" | "EMAIL";
+
+export interface MemoryRecord {
+  id: string;
+  owner_id: string;
+  bubble_id?: string | null;
+  source_type: MemorySourceType;
+  content_text: string;
+  summary?: string | null;
+  extracted_metadata?: Record<string, any>;
+  source_url?: string | null;
+  media_path?: string | null;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserListRecord {
+  id: string;
+  owner_id: string;
+  bubble_id?: string | null;
+  title: string;
+  is_shared: boolean;
+  items?: UserListItemRecord[];
+  created_at: string;
+}
+
+export interface UserListItemRecord {
+  id: string;
+  list_id: string;
+  item_text: string;
+  is_checked: boolean;
+  position: number;
+  checked_by?: string | null;
+  created_at: string;
+}
+
+export interface TaskBoardRecord {
+  id: string;
+  owner_id: string;
+  title: string;
+  is_shared: boolean;
+  created_at: string;
+}
+
+export type KanbanColumnStatus = "QUEUE" | "THIS_WEEK" | "TODAY" | "DONE";
+export type TaskPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+
+export interface UserTaskRecord {
+  id: string;
+  board_id: string;
+  owner_id: string;
+  assignee_id?: string | null;
+  title: string;
+  column_status: KanbanColumnStatus;
+  due_date?: string | null;
+  priority: TaskPriority;
+  created_at: string;
+  updated_at: string;
 }

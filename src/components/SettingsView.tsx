@@ -38,9 +38,9 @@ import { useEffect, useState } from "react";
 import type { CompanySettings, SubmissionLogRecord } from "@/lib/types";
 
 const OPENROUTER_MODELS = [
-  { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (Configured Default - Fast & Accurate)" },
-  { id: "google/gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (Ultra Low Cost)" },
-  { id: "google/gemini-2.0-flash-lite-001", label: "Gemini 2.0 Flash Lite (Low Cost)" },
+  { id: "google/gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (Recommended - Ultra Fast & Low Cost)" },
+  { id: "google/gemini-3.5-flash", label: "Gemini 3.5 Flash (Advanced Reasoning)" },
+  { id: "google/gemini-2.0-flash-lite-001", label: "Gemini 2.0 Flash Lite (Budget)" },
   { id: "openai/gpt-4o-mini", label: "OpenAI GPT-4o Mini (Reliable JSON)" },
   { id: "meta-llama/llama-3.1-8b-instruct", label: "Llama 3.1 8B Instruct (Budget)" },
 ];

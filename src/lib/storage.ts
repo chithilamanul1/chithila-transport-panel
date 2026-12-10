@@ -119,14 +119,16 @@ async function deleteFromPgStorage(storageKey: string): Promise<void> {
   await pgPool.query(`DELETE FROM stored_files WHERE storage_path = $1`, [storageKey]);
 }
 
+export type StorageFolder = "uploads" | "zips" | "passes" | "invoices";
+
 export async function saveStoredFile(params: {
-  folder: "uploads" | "zips";
-  poNumber: string;
+  folder: StorageFolder;
+  poNumber?: string;
   fileName: string;
   buffer: Buffer;
   contentType: string;
 }): Promise<{ storagePath: string; fileUrl: string }> {
-  const safePo = sanitizeSegment(params.poNumber);
+  const safePo = sanitizeSegment(params.poNumber || "passes");
   const safeName = params.fileName.replace(/[\\/]/g, "_");
   const uniquePrefix = params.folder === "zips" ? "" : `${Date.now()}-`;
   const storagePath = `${params.folder}/${safePo}/${uniquePrefix}${safeName}`;

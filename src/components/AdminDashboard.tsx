@@ -4,6 +4,7 @@ import {
   Archive,
   Bell,
   Bot,
+  Brain,
   Calendar,
   Camera,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
   Sparkles,
   Trash2,
   Truck,
@@ -49,8 +51,10 @@ import { ZipPreviewModal } from "./ZipPreviewModal";
 import { DigitalBookView } from "./DigitalBookView";
 import { TrashBinModal } from "./TrashBinModal";
 import { StatementModal } from "./StatementModal";
+import { AirForcePassPanel } from "./AirForcePassPanel";
 import GpsFleetPanel from "./GpsFleetPanel";
 import GpsReportsPanel from "./GpsReportsPanel";
+import { SecondBrainPanel } from "./SecondBrainPanel";
 
 function playPoPingChime() {
   if (typeof window === "undefined") return;
@@ -119,7 +123,7 @@ export function AdminDashboard({
 }) {
   const router = useRouter();
   const [section, setSection] = useState<
-    "DISPATCH" | "HIRES" | "MONTHLY" | "DRIVERS" | "WHATSAPP" | "GPS" | "REPORTS"
+    "DISPATCH" | "HIRES" | "MONTHLY" | "DRIVERS" | "PASSES" | "WHATSAPP" | "GPS" | "REPORTS" | "BRAIN"
   >("DISPATCH");
   const [poTab, setPoTab] = useState<"OPEN" | "DOCS_STAGED" | "SUBMITTED">("OPEN");
   const [search, setSearch] = useState("");
@@ -727,6 +731,18 @@ export function AdminDashboard({
           </button>
           <button
             type="button"
+            onClick={() => setSection("PASSES")}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              section === "PASSES"
+                ? "border-sky-500 text-white"
+                : "border-transparent text-slate-400 hover:text-white"
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5 text-sky-400" />
+            Air Force Passes
+          </button>
+          <button
+            type="button"
             onClick={() => setSection("WHATSAPP")}
             className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               section === "WHATSAPP"
@@ -764,6 +780,18 @@ export function AdminDashboard({
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-purple-400"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
             GPS Reports
+          </button>
+          <button
+            type="button"
+            onClick={() => setSection("BRAIN")}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              section === "BRAIN"
+                ? "border-purple-500 text-purple-300"
+                : "border-transparent text-purple-400/80 hover:text-purple-200"
+            }`}
+          >
+            <Brain className="w-3.5 h-3.5 text-purple-400" />
+            Second Brain &amp; Memorae
           </button>
 
           <div className="flex-1" />
@@ -866,7 +894,11 @@ export function AdminDashboard({
           </div>
         )}
 
-        {section === "GPS" ? (
+        {section === "PASSES" ? (
+          <AirForcePassPanel />
+        ) : section === "BRAIN" ? (
+          <SecondBrainPanel />
+        ) : section === "GPS" ? (
           <GpsFleetPanel />
         ) : section === "REPORTS" ? (
           <GpsReportsPanel />
