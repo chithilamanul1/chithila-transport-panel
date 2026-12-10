@@ -228,10 +228,22 @@ export async function migratePgConstraints(pgPool: Pool): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         resolved BOOLEAN NOT NULL DEFAULT FALSE
       )`,
-      `CREATE INDEX IF NOT EXISTS idx_gps_device_alerts_active ON gps_device_alerts (resolved, created_at DESC)`
-    ];
+      `CREATE INDEX IF NOT EXISTS idx_gps_device_alerts_active ON gps_device_alerts (resolved, created_at DESC)`,
 
-    for (const stmt of statements) {
+        // General GPS Events (like Traccar events: Ignition, Geofence, Overspeed)
+        `CREATE TABLE IF NOT EXISTS gps_events (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          vehicle_no TEXT NOT NULL,
+          type TEXT NOT NULL,
+          event_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          latitude DOUBLE PRECISION,
+          longitude DOUBLE PRECISION,
+          attributes JSONB DEFAULT '{}'::jsonb
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_gps_events_vehicle_time ON gps_events (vehicle_no, event_time DESC)`
+      ];
+
+      for (const stmt of statements) {
       try {
         await pgPool.query(stmt);
       } catch (stmtErr) {
