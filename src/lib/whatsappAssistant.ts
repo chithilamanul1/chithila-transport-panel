@@ -32,7 +32,7 @@ import {
 } from "./invoiceDefaults";
 import { generateChithilaInvoicePdf } from "./invoicePdf";
 import { dispatchPoDocuments } from "./poDispatch";
-import { parseSecondBrainIntent, executeSecondBrainCommand } from "./secondBrain";
+import { parseSecondBrainIntent, executeSecondBrainCommand, processBrainDump } from "./secondBrain";
 import { parseAssistantBrainIntentWithAI } from "./ai";
 import type { AirforcePassRecord, InvoicePayload, PortalUser } from "./types";
 
@@ -76,11 +76,12 @@ export async function isAllowlistedSender(phone: string): Promise<{ authorized: 
   }
 
   // 3. Environment overrides
-  const envAdmins = (process.env.WHATSAPP_ADMIN_NUMBERS || "").split(/[,; ]+/);
+  const envAdminsRaw = `${process.env.WHATSAPP_ADMIN_NUMBERS || ""} ${process.env.ADMIN_WHATSAPP_NUMBER || ""}`;
+  const envAdmins = envAdminsRaw.split(/[,; ]+/);
   for (const envNum of envAdmins) {
     const cleanEnv = canonicalSriLankaNumber(envNum);
     if (cleanEnv && cleanEnv === clean) {
-      return { authorized: true, isDad: true };
+      return { authorized: true, isDad: false }; // User's personal admin number
     }
   }
 
@@ -810,6 +811,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
     isDad,
     model: settings?.openrouter_model,
   });
+  console.log(`[WA AI Brain Result] Action: ${aiResult?.action}, items: ${aiResult?.items?.length}, reason: ${aiResult?.reason}`);
 
   if (aiResult && aiResult.action !== "UNKNOWN") {
     // A. Pass Creation via AI
@@ -1050,6 +1052,33 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       });
       await sendEvolutionWhatsApp({ to: senderNumber, message: brainReply });
       return { handled: true, replyText: brainReply };
+    }
+
+    if (aiResult.action === "BRAIN_DUMP" && aiResult.items && aiResult.items.length > 0) {
+      const dumpReply = await processBrainDump({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        items: aiResult.items,
+      });
+      await sendEvolutionWhatsApp({ to: senderNumber, message: dumpReply });
+      return { handled: true, replyText: dumpReply };
+    }
+
+    if (aiResult.action === "EXPENSE_LOG") {
+      const expenseItem = {
+        type: "EXPENSE" as const,
+        title: aiResult.params.expenseCategory || text,
+        amount: aiResult.params.expenseAmount || null,
+      };
+      const dumpReply = await processBrainDump({
+        userIdOrPhone: senderNumber,
+        userName: user?.full_name || (isDad ? "Dad" : "User"),
+        isDad,
+        items: [expenseItem],
+      });
+      await sendEvolutionWhatsApp({ to: senderNumber, message: dumpReply });
+      return { handled: true, replyText: dumpReply };
     }
 
     if (aiResult.action === "UNPAID_SUMMARY") {

@@ -206,10 +206,14 @@ export async function extractPoFromDocument(params: {
     : "image/jpeg";
 
   if (aiEnabled && apiKey && visionBuffer && visionBuffer.length <= 8 * 1024 * 1024) {
-    const chosenModel =
+    let chosenModel =
       model?.trim() ||
       process.env.OPENROUTER_MODEL?.trim() ||
-      "google/gemini-2.5-flash";
+      "google/gemini-2.5-flash-lite";
+
+    if (chosenModel === "google/gemini-2.5-flash") {
+      chosenModel = "google/gemini-2.5-flash-lite";
+    }
 
     const dataUrl = `data:${visionMime};base64,${visionBuffer.toString("base64")}`;
 

@@ -195,6 +195,15 @@ export async function analyzeMessageWithAI(params: {
   }
 }
 
+export interface BrainDumpItem {
+  type: "REMINDER" | "TASK" | "LIST" | "MEMORY" | "EXPENSE";
+  title: string;
+  detail?: string | null;
+  dateStr?: string | null;
+  amount?: number | null;
+  isCritical?: boolean | null;
+}
+
 export interface AssistantParsedAction {
   action:
     | "CREATE_PASS"
@@ -209,6 +218,8 @@ export interface AssistantParsedAction {
     | "TASK_ADD"
     | "BRIEFING_TODAY"
     | "UNPAID_SUMMARY"
+    | "BRAIN_DUMP"
+    | "EXPENSE_LOG"
     | "CONVERSATIONAL_REPLY"
     | "UNKNOWN";
   confidence: number;
@@ -225,8 +236,11 @@ export interface AssistantParsedAction {
     recallQuery?: string | null;
     listItem?: string | null;
     taskTitle?: string | null;
+    expenseAmount?: number | null;
+    expenseCategory?: string | null;
     replyText?: string | null;
   };
+  items?: BrainDumpItem[];
   reason: string;
 }
 
@@ -243,17 +257,24 @@ export async function parseAssistantBrainIntentWithAI(params: {
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const chosenModel =
+  let chosenModel =
     params.model?.trim() ||
     process.env.OPENROUTER_MODEL?.trim() ||
     "google/gemini-2.5-flash-lite";
 
+  if (chosenModel === "google/gemini-2.5-flash") {
+    chosenModel = "google/gemini-2.5-flash-lite";
+  }
+
   const systemPrompt = `You are the AI brain for the Chithila Transport & Seranex Digital WhatsApp Assistant in Sri Lanka.
-The assistant serves company dispatchers (Dad, Admin, drivers). Users send instructions or questions in English, Sinhala, or Singlish (e.g. "Bandara heta 8993 ta pass ekak danna", "PO 4521 invoice karanna", "Advantis documents yawanna", "Remind me Friday to pay diesel", "What price did we give Nimal?", "Salli kiyak thiyenawada enna", "Ayubowan kohomada").
+It serves both transport logistics for Dad/drivers AND the complete Memorae-style personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
+Users send instructions, voice note transcriptions, or questions in English, Sinhala, or Singlish (e.g. "Bandara heta 8993 ta pass ekak danna", "PO 4521 invoice karanna", "Remind me Friday to pay diesel", "Spent 1500 on lunch", "What did we give Nimal?", "Ayubowan kohomada").
+
+If the user sends multiple things at once (e.g. rambling voice note or multi-task text like "Remind me at 9am to call doctor, add milk to grocery list, and add finish presentation to tasks"), classify as "action": "BRAIN_DUMP" and populate the "items" array with all parsed elements.
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "TASK_ADD" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
@@ -268,8 +289,20 @@ Analyze the message and classify the intent into strict JSON with the following 
     "recallQuery": string | null,
     "listItem": string | null,
     "taskTitle": string | null,
+    "expenseAmount": number | null,
+    "expenseCategory": string | null,
     "replyText": string | null
   },
+  "items": [
+    {
+      "type": "REMINDER" | "TASK" | "LIST" | "MEMORY" | "EXPENSE",
+      "title": string,
+      "detail": string | null,
+      "dateStr": string | null,
+      "amount": number | null,
+      "isCritical": boolean | null
+    }
+  ] | null,
   "reason": string
 }
 
@@ -287,7 +320,7 @@ Return ONLY valid JSON. No markdown code blocks or extra text.`;
       body: JSON.stringify({
         model: chosenModel,
         temperature: 0.1,
-        max_tokens: 300,
+        max_tokens: 450,
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },

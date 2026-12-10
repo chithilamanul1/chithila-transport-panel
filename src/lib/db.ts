@@ -4283,19 +4283,41 @@ export async function createMemory(
 }
 
 export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const stopWords = new Set(["what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for"]);
+  const rawTerms = query
+    .toLowerCase()
+    .replace(/[^\w\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const filteredTerms = rawTerms.filter((w) => w.length > 1 && !stopWords.has(w));
+  const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms;
+
   const store = await readLocalStore();
-  return (store.memories || []).filter((m) => {
+  const matched = (store.memories || []).filter((m) => {
     if (m.owner_id !== ownerId || m.is_archived) return false;
     const text = `${m.content_text} ${m.summary || ""}`.toLowerCase();
     return terms.some((t) => text.includes(t));
   });
+
+  return matched.sort((a, b) => {
+    const aText = `${a.content_text} ${a.summary || ""}`.toLowerCase();
+    const bText = `${b.content_text} ${b.summary || ""}`.toLowerCase();
+    const aScore = terms.filter((t) => aText.includes(t)).length;
+    const bScore = terms.filter((t) => bText.includes(t)).length;
+    return bScore - aScore;
+  });
 }
 
-export async function getUserOrCreateList(ownerId: string, title = "To-Do List"): Promise<UserListRecord> {
+export async function getUserOrCreateList(ownerId: string, title = "Personal Checklist"): Promise<UserListRecord> {
   const store = await readLocalStore();
   store.user_lists = store.user_lists || [];
-  let existing = store.user_lists.find((l) => l.owner_id === ownerId && l.title.toLowerCase() === title.toLowerCase());
+  let existing = store.user_lists.find(
+    (l) =>
+      l.owner_id === ownerId &&
+      (l.title.toLowerCase() === title.toLowerCase() ||
+        l.title.toLowerCase() === "personal checklist" ||
+        l.title.toLowerCase() === "to-do list")
+  );
   if (!existing) {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();

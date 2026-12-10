@@ -14,6 +14,7 @@ import {
 import { sendCriticalSms } from "./smsGateway";
 import { sendEvolutionWhatsApp } from "./evolution";
 import { parseRelativeDate } from "./whatsappAssistant";
+import type { BrainDumpItem } from "./ai";
 import type { KanbanColumnStatus, MemoryRecord, ReminderRecord, UserTaskRecord } from "./types";
 
 export interface IntentParseResult {
@@ -27,6 +28,21 @@ export interface IntentParseResult {
 export function parseSecondBrainIntent(text: string): IntentParseResult {
   const clean = text.trim();
   const lower = clean.toLowerCase();
+
+  // If the message appears to be a compound multi-thought brain dump (multiple actions joined by 'and', commas, or multi-clauses),
+  // return UNKNOWN so OpenRouter AI Brain parses each distinct item in parallel.
+  const actionWordCount = [
+    /\bremind\b/i.test(lower),
+    /\badd\b/i.test(lower),
+    /\btask\b/i.test(lower),
+    /\bremember\b/i.test(lower),
+    /\bspent\b|\bpaid\b/i.test(lower),
+    /\blist\b/i.test(lower),
+  ].filter(Boolean).length;
+
+  if (actionWordCount >= 2 && (lower.includes(" and ") || lower.includes(",") || clean.length > 50)) {
+    return { intent: "UNKNOWN" };
+  }
 
   // 1. Reminders: "remind me friday to renew domain", "remind dad tomorrow at 9am to check lorry"
   if (lower.startsWith("remind ") || lower.includes("remind me ") || lower.includes("mathak karanna")) {
@@ -234,30 +250,153 @@ export async function executeSecondBrainCommand(params: {
     );
   }
 
-  // 7. TASK VIEW TODAY
+  // 7. TASK VIEW TODAY / COMPREHENSIVE DAILY BRIEFING
   if (intent.intent === "TASK_VIEW_TODAY") {
-    const tasks = await listUserTasks(userIdOrPhone);
+    const [tasks, reminders, list] = await Promise.all([
+      listUserTasks(userIdOrPhone),
+      listUserReminders(userIdOrPhone),
+      getUserOrCreateList(userIdOrPhone),
+    ]);
+
     const todayTasks = tasks.filter((t) => t.column_status === "TODAY");
     const weekTasks = tasks.filter((t) => t.column_status === "THIS_WEEK");
+    const pendingReminders = reminders.filter((r) => r.status === "PENDING" || r.status === "NOTIFIED");
+    const activeListItems = (list.items || []).filter((i) => !i.is_checked);
 
-    let reply = `☀️ *Morning Briefing & Action Plan*\n━━━━━━━━━━━━━━━━━━━━\n`;
+    const nowStr = new Date().toLocaleDateString("en-US", {
+      weekday: "long",
+      month: "short",
+      day: "numeric",
+    });
 
-    if (!todayTasks.length && !weekTasks.length) {
-      reply += `No urgent tasks scheduled for today. You are all caught up! 🎉\n\n`;
-    } else {
-      if (todayTasks.length) {
-        reply += `🎯 *Today's Focus:*\n` + todayTasks.map((t) => `• [ ] ${t.title}`).join("\n") + "\n\n";
-      }
-      if (weekTasks.length) {
-        reply += `📅 *This Week:*\n` + weekTasks.map((t) => `• ${t.title}`).join("\n") + "\n\n";
-      }
+    let reply = `☀️ *Daily Briefing & Second Brain* (${nowStr})\n━━━━━━━━━━━━━━━━━━━━\n`;
+
+    // A. Today's Tasks
+    if (todayTasks.length) {
+      reply += `🎯 *Today's Focus:*\n` + todayTasks.map((t) => `• [ ] ${t.title}`).join("\n") + "\n\n";
     }
 
-    reply += `Send _"Add task: [title]"_ or _"Pass for [driver] [lorry] tomorrow"_ anytime.`;
+    // B. Scheduled Reminders
+    if (pendingReminders.length) {
+      reply +=
+        `⏰ *Upcoming Reminders:*\n` +
+        pendingReminders.slice(0, 4).map((r) => `• ${r.title} (${r.remind_at.slice(0, 10)})`).join("\n") +
+        "\n\n";
+    }
+
+    // C. Active Checklist
+    if (activeListItems.length) {
+      reply +=
+        `📋 *Checklist (${activeListItems.length} items):*\n` +
+        activeListItems.slice(0, 4).map((i) => `• ${i.item_text}`).join("\n") +
+        (activeListItems.length > 4 ? `\n_...and ${activeListItems.length - 4} more (send "list" to view all)_` : "") +
+        "\n\n";
+    }
+
+    // D. This Week
+    if (weekTasks.length) {
+      reply += `📅 *This Week:* ${weekTasks.map((t) => t.title).join(", ")}\n\n`;
+    }
+
+    if (!todayTasks.length && !pendingReminders.length && !activeListItems.length) {
+      reply += `🎉 *All clear!* No pending tasks or reminders for today.\n\n`;
+    }
+
+    reply +=
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `💡 *Quick Actions:*\n` +
+      `• Send a voice note anytime to dump your thoughts\n` +
+      `• _"Remind me [time] to [task]"_\n` +
+      `• _"Add [item] to my list"_\n` +
+      `• _"Remember [fact]"_ or _"Recall [keyword]"_`;
+
     return reply;
   }
 
   return "⚠️ Command not recognized. Send _help_ to see all operational and personal commands.";
+}
+
+/**
+ * Processes a multi-action personal brain dump from a single voice note or text.
+ * Automatically unpacks and files reminders, tasks, list items, expenses, and notes.
+ */
+export async function processBrainDump(params: {
+  userIdOrPhone: string;
+  userName: string;
+  isDad?: boolean;
+  items: BrainDumpItem[];
+}): Promise<string> {
+  const { userIdOrPhone, userName, isDad, items } = params;
+  if (!items || items.length === 0) {
+    return "🧠 No specific tasks or items detected in your brain dump.";
+  }
+
+  const results: string[] = [];
+
+  for (const item of items) {
+    try {
+      if (item.type === "REMINDER") {
+        const dateStr = parseRelativeDate(item.dateStr || "tomorrow");
+        const remindAt = new Date(`${dateStr}T09:00:00.000Z`).toISOString();
+        const r = await createReminder({
+          creator_id: userIdOrPhone,
+          creator_name: userName,
+          target_user_id: userIdOrPhone,
+          target_phone: userIdOrPhone,
+          title: item.title,
+          remind_at: remindAt,
+          is_critical: Boolean(item.isCritical),
+          status: "PENDING",
+          escalated_to_sms: false,
+        });
+        results.push(`⏰ *Reminder:* ${r.title} (${dateStr})`);
+      } else if (item.type === "TASK") {
+        const board = await getUserOrCreateTaskBoard(userIdOrPhone);
+        const t = await createUserTask({
+          boardId: board.id,
+          ownerId: userIdOrPhone,
+          title: item.title,
+          columnStatus: "TODAY",
+          priority: item.isCritical ? "URGENT" : "MEDIUM",
+        });
+        results.push(`📌 *Task:* ${t.title} [TODAY]`);
+      } else if (item.type === "LIST") {
+        const list = await getUserOrCreateList(userIdOrPhone);
+        await addListItem(list.id, item.title);
+        results.push(`📋 *List:* ${item.title}`);
+      } else if (item.type === "EXPENSE") {
+        const amountStr = item.amount ? `LKR ${Number(item.amount).toLocaleString("en-US")}` : "";
+        const text = `Expense: ${item.title} ${amountStr}`.trim();
+        await createMemory({
+          owner_id: userIdOrPhone,
+          source_type: "TEXT",
+          content_text: text,
+          is_archived: false,
+        });
+        results.push(`💸 *Expense:* ${item.title} ${amountStr ? `(${amountStr})` : ""}`);
+      } else if (item.type === "MEMORY") {
+        const fullContent = item.detail ? `${item.title}: ${item.detail}` : item.title;
+        await createMemory({
+          owner_id: userIdOrPhone,
+          source_type: "TEXT",
+          content_text: fullContent,
+          is_archived: false,
+        });
+        results.push(`🧠 *Note:* ${fullContent}`);
+      }
+    } catch (err) {
+      console.warn("[Brain Dump Item Error]", err);
+    }
+  }
+
+  return (
+    `⚡ *Personal Brain Dump Unpacked!* (${results.length} items)\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    results.join("\n") +
+    `\n━━━━━━━━━━━━━━━━━━━━\n` +
+    `All items organized in your personal Second Brain.\n` +
+    `Reply _"today"_ to review your schedule.`
+  );
 }
 
 /**
