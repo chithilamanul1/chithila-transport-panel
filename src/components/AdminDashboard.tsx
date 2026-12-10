@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import {
   Archive,
@@ -85,7 +85,7 @@ function showWebAppNotification(po: PORequestRecord, isReminder: boolean) {
   const title = isReminder
     ? `Reminder: Hayleys PO ${po.po_number}`
     : `New Hayleys PO: ${po.po_number}`;
-  const body = `Lorry: ${po.vehicle_no || "N/A"} • ${new Date(
+  const body = `Lorry: ${po.vehicle_no || "N/A"} â€¢ ${new Date(
     po.email_received_at || po.created_at
   ).toLocaleString()}`;
 
@@ -369,7 +369,7 @@ export function AdminDashboard({
           : "disabled";
 
       setBanner(
-        `Mail Sync complete — New POs: ${totalNew}, Reminder updates: ${totalRem}${
+        `Mail Sync complete â€” New POs: ${totalNew}, Reminder updates: ${totalRem}${
           totalSentMatched > 0 ? `, Marked Sent from Gmail: ${totalSentMatched}` : ""
         } (Gmail: ${gmailLabel}, Titan: ${titanLabel}).`
       );
@@ -475,7 +475,7 @@ export function AdminDashboard({
       const data = await res.json();
       if (res.ok) {
         setBanner(
-          `Demo Data loaded — ${data.posInserted} new PO(s), ${data.driversCreated} sample driver(s) (kasun / PIN 1111, nimal / PIN 2222).`
+          `Demo Data loaded â€” ${data.posInserted} new PO(s), ${data.driversCreated} sample driver(s) (kasun / PIN 1111, nimal / PIN 2222).`
         );
         await fetchPOs();
       }
@@ -575,7 +575,7 @@ export function AdminDashboard({
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                Hayleys / Advantis Dispatch • Signed in as {user.full_name}
+                Hayleys / Advantis Dispatch â€¢ Signed in as {user.full_name}
               </p>
             </div>
           </div>
@@ -616,7 +616,7 @@ export function AdminDashboard({
                   ? `Gmail error: ${liveGmailStatus.error}`
                   : liveGmailStatus.connectedEmail
                     ? `Checking ${liveGmailStatus.connectedEmail} every 10 seconds`
-                    : "Gmail not connected yet — connect in Settings"
+                    : "Gmail not connected yet â€” connect in Settings"
               }
               className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
                 autoPollEnabled
@@ -773,14 +773,14 @@ export function AdminDashboard({
             onClick={() => setShowStatement(true)}
             className="px-4 py-2.5 text-xs font-bold text-amber-300 hover:text-amber-100 flex items-center gap-1.5 whitespace-nowrap"
           >
-            📑 Statements
+            ðŸ“‘ Statements
           </button>
           <button
             type="button"
             onClick={() => setShowTrashBin(true)}
             className="px-4 py-2.5 text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1.5 whitespace-nowrap"
           >
-            🗑️ Trash
+            ðŸ—‘ï¸ Trash
           </button>
         </div>
       </header>
@@ -792,7 +792,7 @@ export function AdminDashboard({
               <Bell className="w-5 h-5 shrink-0 animate-bounce" />
               <div className="text-sm">
                 <strong>New PO Update: PO {newPoAlert.po_number}</strong>{" "}
-                ({newPoAlert.vehicle_no || "No Lorry"}) •{" "}
+                ({newPoAlert.vehicle_no || "No Lorry"}) â€¢{" "}
                 {new Date(
                   newPoAlert.email_received_at || newPoAlert.created_at
                 ).toLocaleString()}
@@ -839,7 +839,7 @@ export function AdminDashboard({
               <strong>Database Warning ({dbHealth.label}):</strong>{" "}
               {dbHealth.error
                 ? `Cloud DB error: ${dbHealth.error}. Check MONGODB_URI / DATABASE_URL in server settings and download a backup first.`
-                : "No cloud database connected right now — download an Excel/JSON backup in Settings until MongoDB or PostgreSQL is connected."}
+                : "No cloud database connected right now â€” download an Excel/JSON backup in Settings until MongoDB or PostgreSQL is connected."}
             </span>
             <Link
               href="/settings"
@@ -868,6 +868,8 @@ export function AdminDashboard({
 
         {section === "GPS" ? (
           <GpsFleetPanel />
+        ) : section === "REPORTS" ? (
+          <GpsReportsPanel />
         ) : section === "HIRES" ? (
           <HiresPanel
             pos={pos}
@@ -1017,7 +1019,7 @@ export function AdminDashboard({
                     }`}
                   >
                     <Filter className="w-3.5 h-3.5" />
-                    Filters{hasActiveFilters ? " •" : ""}
+                    Filters{hasActiveFilters ? " â€¢" : ""}
                   </button>
                 </div>
 
@@ -1221,7 +1223,7 @@ export function AdminDashboard({
                                   ? "Bill Sent"
                                   : "Not Billed"}
                               {po.invoice_amount
-                                ? ` • LKR ${Number(po.invoice_amount).toLocaleString()}`
+                                ? ` â€¢ LKR ${Number(po.invoice_amount).toLocaleString()}`
                                 : ""}
                             </button>
                           </div>
@@ -1240,13 +1242,13 @@ export function AdminDashboard({
                           <div>
                             <span className="text-slate-500 block">Ref No</span>
                             <span className="font-semibold text-slate-800 break-all">
-                              {po.ref_no || "—"}
+                              {po.ref_no || "â€”"}
                             </span>
                           </div>
                           <div>
                             <span className="text-slate-500 block">Cusdec No</span>
                             <span className="font-semibold text-slate-800 break-all">
-                              {po.cusdec_no || "—"}
+                              {po.cusdec_no || "â€”"}
                             </span>
                           </div>
                           <div>
@@ -1254,7 +1256,7 @@ export function AdminDashboard({
                               {po.invoice_number ? "Invoice No" : "Seal No"}
                             </span>
                             <span className="font-semibold text-slate-800">
-                              {po.invoice_number || po.seal_no || "—"}
+                              {po.invoice_number || po.seal_no || "â€”"}
                             </span>
                           </div>
                           <div>
