@@ -78,6 +78,16 @@ interface GpsApiResponse {
   timestamp: string;
 }
 
+
+function calculateDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
+  const R = 6371; // km
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
 export default function GpsFleetPanel() {
   const [vehicles, setVehicles] = useState<GpsVehiclePosition[]>([]);
   const [geofences, setGeofences] = useState<GpsGeofence[]>([]);
@@ -106,6 +116,54 @@ export default function GpsFleetPanel() {
   const [isPlaybackMode, setIsPlaybackMode] = useState<boolean>(false);
   const [playbackIndex, setPlaybackIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [playbackTime, setPlaybackTime] = useState<string>("");
+
+  const routeDistance = useMemo(() => {
+    if (historyPoints.length < 2) return 0;
+    let dist = 0;
+    for (let i = 1; i < historyPoints.length; i++) {
+      dist += calculateDistance(
+        historyPoints[i-1].latitude, historyPoints[i-1].longitude,
+        historyPoints[i].latitude, historyPoints[i].longitude
+      );
+    }
+    return dist;
+  }, [historyPoints]);
+
+  useEffect(() => {
+    if (isPlaying && isPlaybackMode && historyPoints.length > 0) {
+      playbackTimerRef.current = setInterval(() => {
+        setPlaybackIndex((prev) => {
+          const next = prev >= historyPoints.length - 1 ? prev : prev + 1;
+          if (next >= historyPoints.length - 1) {
+            setIsPlaying(false);
+          }
+          
+          if (next !== prev && mapInstanceRef.current && historyPoints[next]) {
+            const pt = historyPoints[next];
+            mapInstanceRef.current.panTo([pt.latitude, pt.longitude], { animate: true, duration: (1 / playbackSpeed) });
+          }
+          return next;
+        });
+      }, 1000 / playbackSpeed);
+    }
+    return () => clearInterval(playbackTimerRef.current);
+  }, [isPlaying, isPlaybackMode, historyPoints, playbackSpeed]);
+
+  useEffect(() => {
+    setPlaybackIndex(0);
+    setIsPlaying(false);
+  }, [isPlaybackMode, selectedVehicleNo, historyDate]);
+
+  useEffect(() => {
+    if (historyPoints[playbackIndex]) {
+      const pt = historyPoints[playbackIndex];
+      const time = new Date(pt.recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setPlaybackTime(time);
+    }
+  }, [playbackIndex, historyPoints]);
+
   const [deviceMappings, setDeviceMappings] = useState<Array<{deviceId: string, vehicleNo: string, driverName?: string}>>([]);
   const [newDeviceIdx, setNewDeviceIdx] = useState<string>("");
   const [newVehiclePlate, setNewVehiclePlate] = useState<string>("");
@@ -173,9 +231,11 @@ export default function GpsFleetPanel() {
 
     const fetchHistory = async () => {
       try {
-        const res = await fetch(
-          `/api/gps/history?vehicleNo=${encodeURIComponent(selectedVehicleNo)}&limit=1000`
-        );
+        let url = `/api/gps/history?vehicleNo=${encodeURIComponent(selectedVehicleNo)}`;
+        if (historyDate) url += `&date=${historyDate}`;
+        else url += `&limit=2000`; // fetch more for playback
+
+        const res = await fetch(url);
         if (res.ok) {
           const data = await res.json();
           if (data.ok && Array.isArray(data.points)) {
@@ -1112,18 +1172,105 @@ export default function GpsFleetPanel() {
                 </div>
               </div>
 
-              {/* Breadcrumb route info indicator if present */}
-              {historyPoints.length > 0 && (
-                <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400">
-                  <span className="flex items-center gap-1">
-                    <Navigation className="w-3 h-3 text-blue-400" />
-                    Showing route history: {historyPoints.length} ping breadcrumbs
-                  </span>
-                  <span>
-                    Latest: {selectedVehicle.latitude.toFixed(5)}, {selectedVehicle.longitude.toFixed(5)}
-                  </span>
+              {/* Advanced History Playback & Mileage UI */}
+              <div className="mt-3 pt-3 border-t border-slate-800/80 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Navigation className="w-4 h-4 text-blue-400" />
+                    <span className="text-xs font-bold text-slate-300">Historical Route Playback</span>
+                  </div>
+                  
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input 
+                      type="date" 
+                      value={historyDate}
+                      onChange={(e) => setHistoryDate(e.target.value)}
+                      className="bg-slate-800 border border-slate-700 text-white text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-blue-500"
+                    />
+                    <button 
+                      onClick={() => setIsPlaybackMode(!isPlaybackMode)}
+                      className={`text-xs font-bold px-3 py-1.5 rounded-lg transition-colors ${isPlaybackMode ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                    >
+                      {isPlaybackMode ? "Exit Playback" : "Enter Playback"}
+                    </button>
+                  </div>
                 </div>
-              )}
+
+                {/* Scrubber and Mileage (Only visible if history points exist and we are in playback mode) */}
+                {historyPoints.length > 0 ? (
+                  isPlaybackMode ? (
+                    <div className="flex flex-col gap-3 bg-slate-800/50 p-3 rounded-xl border border-slate-700/50">
+                      {/* Controls Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <button onClick={() => setIsPlaying(!isPlaying)} className="p-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white">
+                            {isPlaying ? (
+                              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                            ) : (
+                              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                            )}
+                          </button>
+                          
+                          <select 
+                            value={playbackSpeed}
+                            onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+                            className="bg-slate-900 border border-slate-700 text-xs text-white rounded-lg px-2 py-1.5"
+                          >
+                            <option value={1}>1x Speed</option>
+                            <option value={2}>2x Speed</option>
+                            <option value={5}>5x Speed</option>
+                            <option value={10}>10x Speed</option>
+                            <option value={20}>20x Speed</option>
+                          </select>
+                        </div>
+                        
+                        <div className="flex items-center gap-4 text-xs font-mono">
+                          <div className="flex flex-col text-right">
+                            <span className="text-slate-400">Est. Distance</span>
+                            <span className="font-bold text-emerald-400">{routeDistance.toFixed(2)} km</span>
+                          </div>
+                          <div className="flex flex-col text-right border-l border-slate-700 pl-4">
+                            <span className="text-slate-400">Est. Fuel Used</span>
+                            <span className="font-bold text-rose-400">{(routeDistance / 4).toFixed(2)} L <span className="text-[9px] text-slate-500 font-sans">@ 4km/L</span></span>
+                          </div>
+                          <div className="flex flex-col text-right border-l border-slate-700 pl-4">
+                            <span className="text-slate-400">Time</span>
+                            <span className="font-bold text-blue-400">{playbackTime || "00:00:00"}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Scrubber Row */}
+                      <div className="flex items-center gap-3">
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {new Date(historyPoints[0].recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                        <input 
+                          type="range"
+                          min={0}
+                          max={historyPoints.length - 1}
+                          value={playbackIndex}
+                          onChange={(e) => {
+                            setPlaybackIndex(Number(e.target.value));
+                            setIsPlaying(false);
+                          }}
+                          className="flex-1 h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-500"
+                        />
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {new Date(historyPoints[historyPoints.length - 1].recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-slate-500 flex items-center gap-1 mt-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+                      Ready to play {historyPoints.length} recorded route points
+                    </div>
+                  )
+                ) : (
+                  <div className="text-[10px] text-slate-500 italic mt-1">No historical route points found for this date.</div>
+                )}
+              </div>
             </div>
           )}
         </div>
