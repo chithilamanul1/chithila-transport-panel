@@ -363,50 +363,10 @@ async function synthesizeOpenRouterTTS(
   const referer = process.env.NEXT_PUBLIC_APP_URL || "https://panel.seranex.lk";
   const preferredVoice = (process.env.OPENROUTER_TTS_VOICE || "nova").trim();
 
-  // 1. Dedicated OpenRouter /api/v1/audio/speech endpoint
-  const speechModels = [
-    process.env.OPENROUTER_TTS_MODEL?.trim(),
-    "openai/gpt-4o-mini-tts",
-    "openai/tts-1",
-  ].filter((m): m is string => Boolean(m));
-
-  for (const model of [...new Set(speechModels)]) {
-    try {
-      const res = await fetch("https://openrouter.ai/api/v1/audio/speech", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openRouterKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": referer,
-          "X-Title": "Sera AI WhatsApp TTS",
-        },
-        body: JSON.stringify({
-          model,
-          input: text,
-          voice: preferredVoice,
-          response_format: "mp3",
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (res.ok) {
-        const arrBuf = await res.arrayBuffer();
-        if (arrBuf.byteLength > 256) {
-          console.log(`[OpenRouter TTS] Generated voice note via /audio/speech (${model}, ${arrBuf.byteLength} bytes)`);
-          return Buffer.from(arrBuf);
-        }
-      } else {
-        const errTxt = await res.text().catch(() => "");
-        console.warn(`[OpenRouter TTS /audio/speech] ${model} HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
-      }
-    } catch (err: any) {
-      console.warn(`[OpenRouter TTS /audio/speech Exception] ${model}:`, err?.message || err);
-    }
-  }
-
-  // 2. OpenRouter Chat Completions streaming audio output
+  // 1. OpenRouter Chat Completions streaming audio output (prefers google/gemini-3.8-flash, falls back to OpenAI audio models)
   const audioChatModels = [
     process.env.OPENROUTER_AUDIO_MODEL?.trim(),
+    "google/gemini-3.8-flash",
     "openai/gpt-audio-mini",
     "openai/gpt-audio",
   ].filter((m): m is string => Boolean(m));

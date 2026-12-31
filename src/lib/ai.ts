@@ -1,4 +1,10 @@
 import type { DocType, PORequestRecord } from "./types";
+import {
+  getRelevantLearnedExamples,
+  matchLearnedFastPath,
+  recordAiCall,
+  recordLearnedTask,
+} from "./learningEngine";
 
 export interface AIMatchResult {
   matchedPoNumber: string | null;
@@ -319,6 +325,41 @@ export async function parseAssistantBrainIntentWithAI(params: {
       params.senderName?.toLowerCase().includes("mom") ||
       params.senderName?.toLowerCase().includes("amma")
   );
+  const senderRole: "mom" | "dad" | "user" = isMom ? "mom" : params.isDad ? "dad" : "user";
+
+  // Credit-efficiency fast-path: reuse proven learned exact phrases with 0 API credits
+  const fastMatch = matchLearnedFastPath({ text: params.text, senderRole });
+  if (fastMatch) {
+    return {
+      action: fastMatch.action as AssistantParsedAction["action"],
+      confidence: 0.99,
+      params: {},
+      reason: fastMatch.reason,
+    };
+  }
+
+  // Self-learning few-shot context: pull top relevant past successful tasks
+  const learnedExamples = getRelevantLearnedExamples({
+    text: params.text,
+    senderRole,
+    limit: 4,
+  });
+  const learnedSection =
+    learnedExamples.length > 0
+      ? `\nLEARNED FROM PAST SUCCESSFUL TASKS (follow these patterns):\n` +
+        learnedExamples
+          .map(
+            (ex) =>
+              `- "${ex.originalText}" -> action: "${ex.action}"${ex.paramsSummary ? ` (${ex.paramsSummary})` : ""}`
+          )
+          .join("\n") +
+        `\n`
+      : "";
+
+  const needsLargeOutput = /timetable|time\s*table|schedule|routine|කාලසටහන|proposal|quotation/i.test(
+    params.text
+  );
+  const dynamicMaxTokens = needsLargeOutput ? 1200 : 550;
 
   let chosenModel =
     process.env.OPENROUTER_DEFAULT_MODEL?.trim() ||
@@ -373,6 +414,7 @@ ACTION-FIRST EXECUTION RULE (CRITICAL):
   * "Make an Air Force pass for Bandara tomorrow" / "බණ්ඩාරට හෙට එයාර් ෆෝස් පාස් එකක් හදන්න" -> CREATE_PASS
   * "Remember Nimal's number is 0771234567" / "නිමල්ගේ නම්බර් එක 0771234567 කියලා මතක තියාගන්න" -> REMEMBER
   * "What is Nimal's number?" / "නිමල්ගේ නම්බර් එක මොකක්ද?" -> RECALL
+${learnedSection}
 
 CRITICAL SENDER CONTEXT & CULTURAL RESPECT RULES:
 ${
@@ -755,11 +797,12 @@ async function callOpenRouterBrain(params: {
   userPrompt: string;
   title: string;
   useJsonFormat: boolean;
+  maxTokens?: number;
 }): Promise<{ ok: boolean; status: number; content: string; errorText: string }> {
   const bodyPayload: Record<string, unknown> = {
     model: params.model,
     temperature: 0.1,
-    max_tokens: 1200,
+    max_tokens: params.maxTokens || 550,
     messages: [
       { role: "system", content: params.systemPrompt },
       { role: "user", content: params.userPrompt },
@@ -802,10 +845,11 @@ async function callOpenRouterBrain(params: {
     const modelCandidates = [...new Set([
       chosenModel,
       fallbackModel,
-      "google/gemini-2.5-flash",
+      "google/gemini-2.5-flash-lite",
     ].filter(Boolean))];
 
     for (const modelName of modelCandidates) {
+      recordAiCall();
       let resp = await callOpenRouterBrain({
         apiKey,
         model: modelName,
@@ -813,6 +857,7 @@ async function callOpenRouterBrain(params: {
         userPrompt,
         title: "Sera AI Brain",
         useJsonFormat: true,
+        maxTokens: dynamicMaxTokens,
       });
 
       // If provider rejected response_format with 400, retry same model without it
@@ -824,12 +869,23 @@ async function callOpenRouterBrain(params: {
           userPrompt,
           title: "Sera AI Brain",
           useJsonFormat: false,
+          maxTokens: dynamicMaxTokens,
         });
       }
 
       if (resp.ok && resp.content) {
         const parsed = safeParseJsonObject(resp.content);
-        if (parsed && parsed.action) return parsed;
+        if (parsed && parsed.action) {
+          if (parsed.confidence >= 0.7 && parsed.action !== "UNKNOWN" && parsed.action !== "CONVERSATIONAL_REPLY") {
+            recordLearnedTask({
+              text: params.text,
+              action: parsed.action,
+              senderRole,
+              paramsSummary: parsed.reason?.slice(0, 80),
+            });
+          }
+          return parsed;
+        }
         console.warn(
           `[OpenRouter Brain] Invalid JSON from ${modelName}, trying next model. Sample: ${resp.content.slice(0, 180)}`
         );
