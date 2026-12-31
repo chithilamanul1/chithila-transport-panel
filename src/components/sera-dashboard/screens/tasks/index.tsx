@@ -23,41 +23,45 @@ function TasksScreen({ title, state, onNavigate, startNew }: typeof args & Scree
   const [namingBoard, setNamingBoard] = useState(startNew ?? false)
   const [draft, setDraft] = useState<Draft | null>(null)
 
-  useEffect(() => {
-    async function loadTasks() {
-      try {
-        const res = await fetch('/api/brain')
-        if (!res.ok) return
-        const data = await res.json()
-        if (data?.tasks && Array.isArray(data.tasks) && data.tasks.length > 0) {
-          const dbTasks: Task[] = data.tasks.map((t: { id: string; title: string; column_status: string; priority: string; due_date?: string }) => {
-            const col = (t.column_status || 'queue').toLowerCase() as ColumnId
-            const p = (t.priority || 'Medium').toLowerCase()
-            const prio: Priority = p === 'high' ? 'High' : p === 'low' ? 'Low' : 'Medium'
-            return {
-              id: t.id,
-              title: t.title,
-              column: ['queue', 'today', 'progress', 'waiting', 'done'].includes(col) ? col : 'queue',
-              priority: prio,
-              due: t.due_date || TODAY,
-            }
-          })
-          setBoards((prev) => {
-            return prev.map((b) => {
-              if (b.id === 'transport' || b.id === prev[0]?.id) {
-                const existingIds = new Set(dbTasks.map((dt) => dt.id))
-                const kept = b.tasks.filter((task) => !existingIds.has(task.id))
-                return { ...b, tasks: [...kept, ...dbTasks] }
-              }
-              return b
-            })
-          })
+  const loadTasks = async () => {
+    try {
+      const res = await fetch('/api/brain')
+      if (!res.ok) return
+      const data = await res.json()
+      const boardName = data?.taskBoard?.title || 'My Tasks'
+      const rawTasks = Array.isArray(data?.tasks) ? data.tasks : []
+      const dbTasks: Task[] = rawTasks.map(
+        (t: { id: string; title: string; column_status: string; priority: string; due_date?: string | null }) => {
+          const rawCol = (t.column_status || 'queue').toLowerCase()
+          const col: ColumnId =
+            rawCol === 'in_progress'
+              ? 'progress'
+              : rawCol === 'this_week'
+                ? 'queue'
+                : (['queue', 'today', 'progress', 'waiting', 'done'].includes(rawCol) ? rawCol : 'queue') as ColumnId
+          const p = (t.priority || 'Medium').toLowerCase()
+          const prio: Priority = p === 'high' ? 'High' : p === 'low' ? 'Low' : 'Medium'
+          return {
+            id: t.id,
+            title: t.title,
+            column: col,
+            priority: prio,
+            due: t.due_date ? String(t.due_date).slice(0, 10) : TODAY,
+          }
         }
-      } catch (err) {
-        console.warn('Failed to load tasks from backend:', err)
-      }
+      )
+      setBoards([{ id: 'main', name: boardName, tasks: dbTasks }])
+      setBoardId('main')
+    } catch (err) {
+      console.warn('Failed to load tasks from backend:', err)
     }
-    loadTasks()
+  }
+
+  useEffect(() => {
+    void loadTasks()
+    const onRefresh = () => void loadTasks()
+    window.addEventListener('sera:refresh', onRefresh)
+    return () => window.removeEventListener('sera:refresh', onRefresh)
   }, [])
 
   const board = boards.find((b) => b.id === boardId) ?? boards[0]
@@ -107,8 +111,9 @@ function TasksScreen({ title, state, onNavigate, startNew }: typeof args & Scree
   }
 
   const handleSave = async ({ id, ...task }: { id?: string; title: string; note?: string; column: ColumnId; priority: Priority; due: string }) => {
+    const tempId = id || `task-${Date.now()}`
     setTasks((tasks) => {
-      if (!id) return [{ ...task, id: `task-${Date.now()}` }, ...tasks]
+      if (!id) return [{ ...task, id: tempId }, ...tasks]
       const before = tasks.find((t) => t.id === id)
       const saved = tasks.map((t) => (t.id === id ? { ...task, id } : t))
       return before?.column === task.column ? saved : moveTask(saved, id, task.column)
@@ -117,7 +122,7 @@ function TasksScreen({ title, state, onNavigate, startNew }: typeof args & Scree
 
     try {
       if (!id || id.startsWith('task-')) {
-        await fetch('/api/brain', {
+        const res = await fetch('/api/brain', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -128,9 +133,20 @@ function TasksScreen({ title, state, onNavigate, startNew }: typeof args & Scree
             dueDate: task.due,
           }),
         })
+        if (res.ok) await loadTasks()
+      } else {
+        await fetch('/api/brain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE_TASK_COLUMN',
+            taskId: id,
+            columnStatus: task.column.toUpperCase(),
+          }),
+        })
       }
     } catch (err) {
-      console.warn('Failed to create task in DB:', err)
+      console.warn('Failed to save task in DB:', err)
     }
   }
 

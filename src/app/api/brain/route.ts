@@ -11,6 +11,9 @@ import {
   listAllMemories,
   listUserReminders,
   listUserTasks,
+  listPORequests,
+  listAirforcePasses,
+  listTripHires,
   toggleListItem,
   updateReminderStatus,
   updateTaskColumn,
@@ -28,7 +31,20 @@ import {
   deleteUserTimetable,
   formatTimetableForWhatsApp,
 } from "@/lib/db";
-import { sendEvolutionWhatsApp } from "@/lib/evolution";
+import { getEvolutionConfig, sendEvolutionWhatsApp } from "@/lib/evolution";
+import { getLearningStats } from "@/lib/learningEngine";
+import { canonicalSriLankaNumber } from "@/lib/notify";
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
 
 export async function GET() {
   const user = await getSessionUser();
@@ -38,24 +54,68 @@ export async function GET() {
 
   try {
     const ownerId = user.id;
-    const phone = user.phone || "";
+    const rawPhone = (user.phone || "").replace(/\D/g, "");
+    const canonPhone = rawPhone ? canonicalSriLankaNumber(rawPhone) || rawPhone : "";
+    const ownerKeys = [...new Set([ownerId, canonPhone, rawPhone].filter(Boolean))];
 
-    const [reminders, memories, lists, tasks, taskBoard, familyExpenses, expenseSummary, timetables] = await Promise.all([
-      listUserReminders(ownerId).then((res) => {
-        if (!res.length && phone) return listUserReminders(phone);
-        return res;
-      }),
-      listAllMemories(),
-      listAllLists(ownerId),
-      listUserTasks(ownerId),
+    const [
+      reminderSets,
+      memories,
+      listSets,
+      taskSets,
+      taskBoard,
+      familyExpenses,
+      expenseSummary,
+      timetableSets,
+      pos,
+      passes,
+      hires,
+      evoConfig,
+    ] = await Promise.all([
+      Promise.all(ownerKeys.map((k) => listUserReminders(k).catch(() => []))),
+      listAllMemories().catch(() => []),
+      Promise.all(ownerKeys.map((k) => listAllLists(k).catch(() => []))),
+      Promise.all(ownerKeys.map((k) => listUserTasks(k).catch(() => []))),
       getUserOrCreateTaskBoard(ownerId),
-      listFamilyExpenses({ limit: 50 }),
+      listFamilyExpenses({ limit: 200 }).catch(() => []),
       getFamilyExpenseMonthlySummary(),
-      listUserTimetables(ownerId),
+      Promise.all([...ownerKeys, "admin"].map((k) => listUserTimetables(k).catch(() => []))),
+      listPORequests({ includeDeleted: false }).catch(() => []),
+      listAirforcePasses(200).catch(() => []),
+      listTripHires("ALL", { includeDeleted: false }).catch(() => []),
+      getEvolutionConfig().catch(() => null),
     ]);
+
+    const reminders = dedupeById(reminderSets.flat()).sort(
+      (a, b) => new Date(a.remind_at).getTime() - new Date(b.remind_at).getTime()
+    );
+    const lists = dedupeById(listSets.flat());
+    const tasks = dedupeById(taskSets.flat());
+    const timetables = dedupeById(timetableSets.flat());
+
+    // Real fleet & invoice summary
+    const openPOs = pos.filter((p) => p.status !== "SUBMITTED").length;
+    const submittedPOs = pos.filter((p) => p.status === "SUBMITTED").length;
+    const totalInvoiced = pos.reduce((s, p) => s + (Number(p.invoice_amount) || 0), 0);
+    const paidAmount = pos
+      .filter((p) => p.payment_status === "PAID")
+      .reduce((s, p) => s + (Number(p.invoice_amount) || 0), 0);
+    const unpaidAmount = pos
+      .filter((p) => p.payment_status === "INVOICED")
+      .reduce((s, p) => s + (Number(p.invoice_amount) || 0), 0);
+    const activeHire = hires[0] || null;
+
+    const learning = getLearningStats();
 
     return NextResponse.json({
       success: true,
+      user: {
+        id: user.id,
+        full_name: user.full_name,
+        username: user.username,
+        phone: user.phone,
+        role: user.role,
+      },
       reminders,
       memories,
       lists,
@@ -64,6 +124,34 @@ export async function GET() {
       familyExpenses,
       expenseSummary,
       timetables,
+      fleetSummary: {
+        totalPOs: pos.length,
+        openPOs,
+        submittedPOs,
+        totalPasses: passes.length,
+        totalHires: hires.length,
+        totalInvoiced,
+        paidAmount,
+        unpaidAmount,
+        activeVehicle: activeHire?.vehicle_no || "WP PP-8993",
+        activeHireStatus: activeHire
+          ? `${activeHire.transport_from || "BIA"} → ${activeHire.transport_to || "Destination"}`
+          : "Standby / Ready",
+      },
+      learningStats: {
+        totalLearnedExamples: learning.totalLearnedExamples,
+        ...learning.stats,
+      },
+      systemStatus: {
+        openRouterConfigured: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
+        evolutionConfigured: Boolean(evoConfig?.enabled && evoConfig?.apiUrl && evoConfig?.apiKey),
+        brainModel: process.env.OPENROUTER_BRAIN_MODEL?.trim() || "google/gemini-3.1-flash-lite",
+        transcribeModel: process.env.OPENROUTER_TRANSCRIBE_MODEL?.trim() || "google/gemini-3.5-flash",
+        audioModel:
+          process.env.OPENROUTER_AUDIO_MODEL && !process.env.OPENROUTER_AUDIO_MODEL.includes("gemini-3.8-flash")
+            ? process.env.OPENROUTER_AUDIO_MODEL.trim()
+            : "openai/gpt-audio-mini",
+      },
     });
   } catch (err) {
     console.error("GET /api/brain error:", err);

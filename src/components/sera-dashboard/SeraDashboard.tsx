@@ -8,6 +8,7 @@ import AgendaScreen from './screens/agenda'
 import TimetableScreen from './screens/timetable'
 import TasksScreen from './screens/tasks'
 import ListsScreen from './screens/lists'
+import ExpensesScreen from './screens/expenses'
 import MemoryScreen from './screens/memory'
 import FriendsScreen from './screens/friends'
 import TeamScreen from './screens/team'
@@ -34,7 +35,6 @@ export function SeraDashboard({ initialRoute = '/panel', onSwitchToClassicPortal
 
   return (
     <div className="relative min-h-screen w-full bg-shell font-sans text-ink">
-      {/* Switch to Classic Fleet Portal floating button */}
       {onSwitchToClassicPortal && (
         <div className="fixed top-3 left-1/2 z-50 -translate-x-1/2">
           <button
@@ -42,7 +42,7 @@ export function SeraDashboard({ initialRoute = '/panel', onSwitchToClassicPortal
             onClick={onSwitchToClassicPortal}
             className="flex items-center gap-2 rounded-full border border-line bg-surface/90 px-3.5 py-1.5 text-xs font-semibold text-ink shadow-soft backdrop-blur-md transition-all hover:bg-field active:scale-95"
           >
-            🚚 <span>Switch to Classic PO & Transport View</span>
+            🚚 <span>Classic PO &amp; Transport View</span>
           </button>
         </div>
       )}
@@ -57,6 +57,9 @@ export function SeraDashboard({ initialRoute = '/panel', onSwitchToClassicPortal
       )}
       {currentRoute === '/lists' && (
         <ListsScreen onNavigate={handleNavigate} startNew={navOptions?.startNew} />
+      )}
+      {currentRoute === '/expenses' && (
+        <ExpensesScreen onNavigate={handleNavigate} startNew={navOptions?.startNew} />
       )}
       {currentRoute === '/memory' && (
         <MemoryScreen onNavigate={handleNavigate} startNew={navOptions?.startNew} />

@@ -814,8 +814,8 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
   const dataUri = `data:${format.mime};base64,${base64Audio}`;
 
   if (apiUrl && apiKey && enabled !== false) {
+    // 1. Primary: sendWhatsAppAudio endpoint with ptt / encoding option (isolated try/catch)
     try {
-      // 1. Primary: sendWhatsAppAudio endpoint with ptt / encoding option
       const res = await fetch(`${apiUrl}/message/sendWhatsAppAudio/${instance}`, {
         method: "POST",
         headers: {
@@ -825,19 +825,24 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
         body: JSON.stringify({
           number: targetNumber,
           audio: dataUri,
-          delay: params.delay || 1200,
+          delay: params.delay || 800,
           encoding: true,
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(20000),
       });
 
       const data = await res.json().catch(() => ({}));
       if (res.ok && (data?.key?.id || data?.id || data?.status === "PENDING" || data?.status === "SUCCESS")) {
-        console.log(`[Evolution Voice] Sent voice note successfully to ${targetNumber} (${format.mime})`);
+        console.log(`[Evolution Voice] Sent voice note via sendWhatsAppAudio to ${targetNumber} (${format.mime})`);
         return { ok: true, messageId: data?.key?.id || data?.id };
       }
+      console.warn(`[Evolution Voice] sendWhatsAppAudio HTTP ${res.status}, trying sendMedia fallback`);
+    } catch (err: any) {
+      console.warn(`[Evolution Voice] sendWhatsAppAudio failed (${err?.message || err}), trying sendMedia fallback`);
+    }
 
-      // 2. Fallback: sendMedia with mediatype audio and ptt flag
+    // 2. Fallback: sendMedia with mediatype audio and ptt flag (isolated try/catch with generous timeout)
+    try {
       const res2 = await fetch(`${apiUrl}/message/sendMedia/${instance}`, {
         method: "POST",
         headers: {
@@ -852,11 +857,11 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
           fileName: `voice-note.${format.ext}`,
           ptt: true,
           options: {
-            delay: 1200,
+            delay: 800,
             presence: "recording",
           },
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(35000),
       });
 
       const data2 = await res2.json().catch(() => ({}));
@@ -864,8 +869,11 @@ export async function sendEvolutionWhatsAppVoice(params: EvolutionSendVoiceParam
         console.log(`[Evolution Voice] Sent voice note via sendMedia to ${targetNumber} (${format.mime})`);
         return { ok: true, messageId: data2?.key?.id || data2?.id };
       }
-    } catch (err) {
-      console.warn("[Evolution Voice] Failed to dispatch voice note:", err);
+      console.warn(`[Evolution Voice] sendMedia HTTP ${res2.status}: ${JSON.stringify(data2).slice(0, 180)}`);
+      return { ok: false, error: `Evolution sendMedia HTTP ${res2.status}` };
+    } catch (err: any) {
+      console.warn(`[Evolution Voice] sendMedia failed: ${err?.message || err}`);
+      return { ok: false, error: err?.message || "Voice dispatch failed" };
     }
   }
 

@@ -33,37 +33,52 @@ export default function MemoryScreen(props: Props) {
   const [dialog, setDialog] = useState<MemoryDialog | null>(startNew ? { mode: 'new' } : null)
   const [removed, setRemoved] = useState<{ item: Memory; index: number } | null>(null)
 
-  useEffect(() => {
-    async function loadMemories() {
-      try {
-        const res = await fetch('/api/brain')
-        if (!res.ok) return
-        const data = await res.json()
-        if (data?.memories && Array.isArray(data.memories) && data.memories.length > 0) {
-          const mapped: Memory[] = data.memories.map((m: { id: string; content_text: string; summary?: string; created_at?: string }) => {
+  const loadMemories = async () => {
+    try {
+      const res = await fetch('/api/brain')
+      if (!res.ok) return
+      const data = await res.json()
+      if (data?.memories && Array.isArray(data.memories)) {
+        const mapped: Memory[] = data.memories.map(
+          (m: { id: string; content_text: string; source_type?: string; summary?: string; created_at?: string }) => {
             const rawCategory = (m.summary || '').replace(/[\[\]]/g, '').toLowerCase()
-            const kind: Kind = ['photo', 'link', 'document', 'note'].includes(rawCategory) ? (rawCategory as Kind) : 'note'
+            const src = (m.source_type || '').toLowerCase()
+            const kind: Kind = ['photo', 'link', 'document', 'note'].includes(rawCategory)
+              ? (rawCategory as Kind)
+              : src === 'pdf'
+                ? 'document'
+                : src === 'image'
+                  ? 'photo'
+                  : 'note'
             return {
               id: m.id,
               kind,
               title: m.content_text,
               body: m.summary || '',
-              topic: 'Work',
-              savedOn: m.created_at ? m.created_at.slice(0, 10) : TODAY,
+              topic: /lorry|wp|pass|po\b|hayleys|bandara|diesel/i.test(m.content_text)
+                ? 'Lorry'
+                : /hnb|bank|account|invoice|bill|seranex/i.test(m.content_text)
+                  ? 'Work'
+                  : /amma|mom|medicine|doctor/i.test(m.content_text)
+                    ? 'Health'
+                    : 'Home',
+              savedOn: m.created_at ? String(m.created_at).slice(0, 10) : TODAY,
               favourite: false,
             }
-          })
-          setItems((prev) => {
-            const existingIds = new Set(mapped.map((m) => m.id))
-            const kept = prev.filter((p) => !existingIds.has(p.id))
-            return [...mapped, ...kept]
-          })
-        }
-      } catch (err) {
-        console.warn('Failed to load memories from backend:', err)
+          }
+        )
+        setItems(mapped)
       }
+    } catch (err) {
+      console.warn('Failed to load memories from backend:', err)
     }
-    loadMemories()
+  }
+
+  useEffect(() => {
+    void loadMemories()
+    const onRefresh = () => void loadMemories()
+    window.addEventListener('sera:refresh', onRefresh)
+    return () => window.removeEventListener('sera:refresh', onRefresh)
   }, [])
 
   useEffect(() => setTab(startTab as Tab), [startTab])

@@ -45,16 +45,16 @@ function Planner({ title, initialView, initialReminders, startNew, onNavigate }:
   const [reminders, setReminders] = useState(initialReminders)
   const [adding, setAdding] = useState(startNew ?? false)
 
-  useEffect(() => {
-    async function loadReminders() {
-      try {
-        const res = await fetch('/api/brain')
-        if (!res.ok) return
-        const data = await res.json()
-        if (data?.reminders && Array.isArray(data.reminders) && data.reminders.length > 0) {
-          const mapped: Reminder[] = data.reminders.map((r: { id: string; title: string; remind_at: string; status: string; is_critical: boolean; target_phone?: string }) => {
-            const isAmmi = (r.target_phone || '').includes('0774139621') || r.title.toLowerCase().includes('ammi')
-            const isBandara = (r.target_phone || '').includes('0711770186') || r.title.toLowerCase().includes('bandara')
+  const loadReminders = async () => {
+    try {
+      const res = await fetch('/api/brain')
+      if (!res.ok) return
+      const data = await res.json()
+      if (data?.reminders && Array.isArray(data.reminders)) {
+        const mapped: Reminder[] = data.reminders.map(
+          (r: { id: string; title: string; remind_at: string; status: string; is_critical: boolean; target_phone?: string }) => {
+            const isAmmi = (r.target_phone || '').includes('774139621') || r.title.toLowerCase().includes('ammi')
+            const isBandara = (r.target_phone || '').includes('776562266') || r.title.toLowerCase().includes('bandara')
             const isPass = r.title.toLowerCase().includes('pass') || r.title.toLowerCase().includes('slaf')
             return {
               id: r.id,
@@ -66,19 +66,20 @@ function Planner({ title, initialView, initialReminders, startNew, onNavigate }:
               done: r.status === 'ACKNOWLEDGED',
               gatePass: isPass,
             }
-          })
-          // Merge avoiding duplicates by id
-          setReminders((prev) => {
-            const existingIds = new Set(mapped.map((m) => m.id))
-            const filteredPrev = prev.filter((p) => !existingIds.has(p.id))
-            return [...filteredPrev, ...mapped]
-          })
-        }
-      } catch (err) {
-        console.warn('Failed to load reminders from backend:', err)
+          }
+        )
+        setReminders(mapped)
       }
+    } catch (err) {
+      console.warn('Failed to load reminders from backend:', err)
     }
-    loadReminders()
+  }
+
+  useEffect(() => {
+    void loadReminders()
+    const onRefresh = () => void loadReminders()
+    window.addEventListener('sera:refresh', onRefresh)
+    return () => window.removeEventListener('sera:refresh', onRefresh)
   }, [])
 
   const sorted = [...reminders].sort((a, b) => a.at.getTime() - b.at.getTime())
@@ -186,7 +187,7 @@ function Planner({ title, initialView, initialReminders, startNew, onNavigate }:
           setSelected(reminder.at)
           setAdding(false)
           try {
-            const targetPhone = reminder.person === 'Ammi' ? '0774139621' : reminder.person === 'Bandara' ? '0711770186' : null
+            const targetPhone = reminder.person === 'Ammi' ? '94774139621' : reminder.person === 'Bandara' ? '94776562266' : null
             await fetch('/api/brain', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -198,6 +199,7 @@ function Planner({ title, initialView, initialReminders, startNew, onNavigate }:
                 targetPhone,
               }),
             })
+            await loadReminders()
           } catch (err) {
             console.warn('Failed to save reminder in backend:', err)
           }

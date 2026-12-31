@@ -19,10 +19,12 @@ export type Memory = {
   keep?: boolean
 }
 
-export const TODAY = '2026-12-31'
-export const WEEK_START = '2026-12-28'
+const _now = new Date()
+const _iso = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Colombo' }).format(d)
+export const TODAY = _iso(_now)
+export const WEEK_START = _iso(new Date(_now.getTime() - 6 * 86400000))
 /** Anything saved before this is old enough for Cleanup to ask about. */
-export const OLD_BEFORE = '2026-12-17'
+export const OLD_BEFORE = _iso(new Date(_now.getTime() - 14 * 86400000))
 
 export const KINDS: { value: Kind; label: string; name: string; icon: LucideIcon }[] = [
   { value: 'photo', label: 'A photo', name: 'Photo', icon: CameraIcon },
@@ -33,42 +35,12 @@ export const KINDS: { value: Kind; label: string; name: string; icon: LucideIcon
 
 export const TOPICS = ['Home', 'Lorry', 'Health', 'Work', 'Family']
 
-export const SAMPLES: Memory[] = [
-  {
-    id: 'insurance',
-    kind: 'document',
-    title: 'Lorry WP PP-8993 insurance copy in top dashboard',
-    body: 'The paper copy stays in the lorry, so Bandara can reach it.',
-    topic: 'Lorry',
-    savedOn: '2026-12-30',
-    favourite: true,
-    keywords: 'truck vehicle papers policy cover certificate driver',
-  },
-  {
-    id: 'wifi',
-    kind: 'note',
-    title: 'Wi-Fi router password',
-    body: 'It’s on the sticker under the router.',
-    topic: 'Home',
-    savedOn: '2026-12-29',
-    favourite: false,
-    keywords: 'wifi internet code key network connection',
-  },
-  {
-    id: 'prescription',
-    kind: 'photo',
-    title: 'Doctor prescription',
-    body: 'Show this at the pharmacy.',
-    topic: 'Health',
-    savedOn: '2026-12-12',
-    favourite: false,
-    keywords: 'medicine tablets chemist clinic hospital paper',
-  },
-]
+export const SAMPLES: Memory[] = []
 
 export function savedLabel(day: string) {
+  const yesterday = _iso(new Date(_now.getTime() - 86400000))
   if (day === TODAY) return 'Today'
-  if (day === '2026-12-30') return 'Yesterday'
+  if (day === yesterday) return 'Yesterday'
   return new Date(`${day}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
 

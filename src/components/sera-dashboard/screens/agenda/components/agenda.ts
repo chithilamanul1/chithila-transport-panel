@@ -32,30 +32,10 @@ export type Reminder = {
 
 export const MONDAY = { weekStartsOn: 1 } as const
 
-/** Thursday 31 December, the day the whole dashboard is set on. */
-export const TODAY = new Date(2026, 11, 31)
+/** Real current date in browser/local timezone. */
+export const TODAY = new Date()
 
-export const SEED: Reminder[] = [
-  {
-    id: 'gate-pass',
-    title: 'SLAF Gate Pass for Bandara (WP PP-8993) tomorrow',
-    at: new Date(2027, 0, 1, 6, 0),
-    person: 'Bandara',
-    critical: true,
-    chime: true,
-    done: false,
-    gatePass: true,
-  },
-  {
-    id: 'washing',
-    title: 'Remind Ammi to check washing machine batch 2 at 07:00 AM',
-    at: new Date(2027, 0, 1, 7, 0),
-    person: 'Ammi',
-    critical: false,
-    chime: false,
-    done: false,
-  },
-]
+export const SEED: Reminder[] = []
 
 export function dayName(day: Date) {
   if (isSameDay(day, TODAY)) return 'Today'

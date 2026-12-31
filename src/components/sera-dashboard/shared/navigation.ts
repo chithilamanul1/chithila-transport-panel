@@ -9,6 +9,7 @@ import {
   ListChecksIcon,
   ShieldCheckIcon,
   UsersIcon,
+  WalletIcon,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -20,6 +21,7 @@ export type Route =
   | '/timetable'
   | '/tasks'
   | '/lists'
+  | '/expenses'
   | '/memory'
   | '/friends'
   | '/team'
@@ -50,6 +52,7 @@ export const NAV_SECTIONS: { label?: string; items: NavItem[] }[] = [
       { route: '/timetable', label: 'Routines & Timetable', icon: CalendarDaysIcon, badge: 'Ammi' },
       { route: '/tasks', label: 'Tasks', icon: CircleCheckIcon },
       { route: '/lists', label: 'Lists', icon: ListChecksIcon },
+      { route: '/expenses', label: 'Expenses', icon: WalletIcon },
       { route: '/memory', label: 'Memory', icon: LayersIcon },
     ],
   },
@@ -76,6 +79,7 @@ export const PLACEHOLDERS: Record<Route, string> = {
   '/timetable': `Ask ${BOT_NAME} to change Ammi's day`,
   '/tasks': `Tell ${BOT_NAME} what needs doing`,
   '/lists': `Ask ${BOT_NAME} to start a list`,
+  '/expenses': `Log, delete, or clear expenses`,
   '/memory': `Ask ${BOT_NAME} about something you saved`,
   '/friends': `Tell ${BOT_NAME} who to add`,
   '/team': `Ask ${BOT_NAME} about a PO or a driver`,

@@ -1,16 +1,15 @@
 /**
  * Sinhala & Multilingual Text-to-Speech (TTS) Engine
- * Primary Engine: OpenRouter TTS (POST /api/v1/audio/speech + Chat Completions audio stream fallback)
- * Fallback Engine: Google Translate TTS (audio/mp3) if OpenRouter TTS is unavailable
+ * Primary Engine: OpenRouter Streaming Audio (`openai/gpt-audio-mini` -> `openai/gpt-audio`, pcm16 -> WAV)
+ * Optional Secondary: Direct Google Gemini / Cloud TTS (only when ENABLE_DIRECT_GOOGLE_TTS="true")
+ * Final Fallback: Google Translate TTS (audio/mp3)
  */
 
-/**
- * Gets the active Google AI / Cloud API key, preferring valid keys starting with 'AIzaSy'.
- */
-// Cooldown cache so a revoked/403 Google key doesn't spam 4 failed HTTP calls per voice note
+// Cooldown cache so a revoked/403 Google key doesn't spam failed HTTP calls per voice note
 let googleKeyDeniedUntil = 0;
 
 function getGoogleApiKey(): string {
+  if (process.env.ENABLE_DIRECT_GOOGLE_TTS !== "true") return "";
   if (Date.now() < googleKeyDeniedUntil) return "";
   const ttsKey = (process.env.GOOGLE_TTS_API_KEY || "").trim();
   const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
@@ -97,49 +96,61 @@ export function cleanTextForTTS(raw: string): string {
  */
 export async function prepareSpokenScriptForVoiceNote(
   rawText: string,
-  preferredLang?: "si" | "en"
+  preferredLang?: "si" | "en",
+  options?: { isMom?: boolean }
 ): Promise<{ text: string; lang: "si" | "en" }> {
   const cleaned = cleanTextForTTS(rawText);
   if (!cleaned) return { text: "", lang: "si" };
 
   const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
   const hasSinhalaUnicode = /[\u0D80-\u0DFF]/.test(cleaned);
+  const isMom = Boolean(options?.isMom);
 
   // If already clean Sinhala Unicode and short, use directly
-  if (hasSinhalaUnicode && cleaned.length < 120 && !cleaned.includes("\n")) {
-    return { text: cleaned, lang: "si" };
+  if (hasSinhalaUnicode && cleaned.length < 130 && !cleaned.includes("\n")) {
+    return { text: isMom ? cleaned.replace(/මචං|මචන්/g, "අම්මේ") : cleaned, lang: "si" };
   }
 
   if (openRouterKey) {
     try {
-      const isEnglishOnly = preferredLang === "en" || (!hasSinhalaUnicode && /^[A-Za-z0-9\s.,!?'"-]+$/.test(cleaned) && !/\b(?:eka|naha|karan|thiyen|inna|giya|oyage|mata|apita|heta|ada|machan|karannada)\b/i.test(cleaned));
+      const isEnglishOnly =
+        preferredLang === "en" ||
+        (!hasSinhalaUnicode &&
+          /^[A-Za-z0-9\s.,!?'"():;₹$-]+$/.test(cleaned) &&
+          !/\b(?:eka|naha|karan|thiyen|inna|giya|oyage|mata|apita|heta|ada|machan|karannada|viyadam|wiyadam)\b/i.test(
+            cleaned
+          ));
 
       const systemPrompt = isEnglishOnly
-        ? "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly personal assistant.\n" +
-          "Convert this written text into a short, warm, natural 1-2 sentence spoken message in English.\n" +
-          "Never read bullet points, IDs, or 'reply with a number'. Keep it under 25 words. Output ONLY the spoken text."
-        : "You are creating a natural spoken audio script for a WhatsApp voice note response from a friendly Sri Lankan assistant and close buddy.\n" +
-          "Convert this written text into a short, warm, natural 1-2 sentence spoken message in colloquial spoken Sri Lankan Sinhala script (e.g. 'හරි මචං, මම ඒ වියදම සේව් කරගත්තා.', 'ඔන්න පාස් එක රෙඩි කරලා දැම්මා මචං.', 'අම්මගේ වියදම් ටික මම අප්ඩේට් කරා.').\n" +
-          "Use natural conversational words like 'මචං', 'හරි', 'ඔන්න', 'කරලා තියෙන්නේ'. Never sound robotic, bookish or formal. Never read codes, bullet points, or IDs. Keep it under 22 words. Output ONLY the Sinhala Unicode script.";
+        ? "You are Sera, a warm, articulate personal assistant sending a WhatsApp voice note.\n" +
+          "Convert this written message into a natural, friendly 1-2 sentence spoken response in clear English.\n" +
+          "Keep exact key values (names, amounts, account numbers, times) when the message is answering a question. Never read bullet points or 'reply with a number'. Keep it under 30 words. Output ONLY the spoken text."
+        : isMom
+          ? "You are Sera (සේරා), a warm, loving, respectful assistant speaking to the user's MOTHER (අම්මා) on WhatsApp.\n" +
+            "Convert this message into a short, polite, natural 1-2 sentence spoken response in everyday Sri Lankan Sinhala script (e.g. 'හරි අම්මේ, මම ඒක සටහන් කරගත්තා.', 'අම්මේ, මම හෙට උදේ මතක් කරන්නම්.').\n" +
+            "NEVER use slang like 'මචං', 'මචන්', or 'බං'. Always address her respectfully as 'අම්මේ'. Keep it under 24 words. Output ONLY the Sinhala Unicode script."
+          : "You are Sera (සේරා), a warm, friendly Sri Lankan assistant sending a WhatsApp voice note.\n" +
+            "Convert this written message into a short, natural 1-2 sentence spoken message in clean colloquial spoken Sri Lankan Sinhala script (e.g. 'හරි, මම ඒ වියදම සේව් කරගත්තා.', 'ඔන්න පාස් එක රෙඩි කරලා දැම්මා.').\n" +
+            "Keep exact key numbers/amounts if answering a question. Avoid slang overload and never read codes, bullet points, or IDs. Keep it under 26 words. Output ONLY the Sinhala Unicode script.";
 
       const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${openRouterKey}`,
           "Content-Type": "application/json",
-          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
-          "X-Title": "Chithila Spoken Script AI",
+          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://panel.seranex.lk",
+          "X-Title": "Sera Spoken Script AI",
         },
         body: JSON.stringify({
           model: "google/gemini-2.5-flash-lite",
           messages: [
             { role: "system", content: systemPrompt },
-            { role: "user", content: cleaned.slice(0, 500) },
+            { role: "user", content: cleaned.slice(0, 600) },
           ],
           temperature: 0.2,
-          max_tokens: 90,
+          max_tokens: 110,
         }),
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(4500),
       });
 
       if (res.ok) {
@@ -258,9 +269,9 @@ async function synthesizeGeminiFlashTTS(
       if (!res.ok) {
         const errText = await res.text().catch(() => "");
         if (res.status === 401 || res.status === 403) {
-          googleKeyDeniedUntil = Date.now() + 60 * 60 * 1000;
+          googleKeyDeniedUntil = Date.now() + 24 * 60 * 60 * 1000;
           console.warn(
-            `[Gemini Flash TTS] API key returned HTTP ${res.status} (${model}) — skipping direct Gemini TTS for 1 hour and using fallback voice.`
+            `[Gemini Flash TTS] API key returned HTTP ${res.status} (${model}) — disabling direct Gemini TTS for 24h.`
           );
           return null;
         }
@@ -349,10 +360,14 @@ async function synthesizeGoogleCloudTTS(text: string, lang: "si" | "en" = "en"):
 }
 
 /**
- * Synthesizes expressive, natural speech via OpenRouter.
- * 1. Tries OpenRouter dedicated TTS endpoint: POST /api/v1/audio/speech
- * 2. Falls back to OpenRouter Chat Completions streaming audio output (modalities: ["text", "audio"])
+ * Synthesizes expressive, natural speech via OpenRouter Streaming Audio.
+ * OpenRouter/OpenAI require `format: "pcm16"` when `stream: true`; we wrap raw PCM16 24kHz mono in a RIFF WAV container.
+ * Uses only verified audio-output models on OpenRouter (`openai/gpt-audio-mini` -> `openai/gpt-audio`).
  */
+const VALID_OPENAI_VOICES = new Set([
+  "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse",
+]);
+
 async function synthesizeOpenRouterTTS(
   text: string,
   lang: "si" | "en" = "si"
@@ -361,20 +376,24 @@ async function synthesizeOpenRouterTTS(
   if (!openRouterKey) return null;
 
   const referer = process.env.NEXT_PUBLIC_APP_URL || "https://panel.seranex.lk";
-  const preferredVoice = (process.env.OPENROUTER_TTS_VOICE || "nova").trim();
+  const rawVoice = (process.env.OPENROUTER_TTS_VOICE || "coral").trim().toLowerCase();
+  const voice = VALID_OPENAI_VOICES.has(rawVoice) ? rawVoice : "coral";
 
-  // 1. OpenRouter Chat Completions streaming audio output (prefers google/gemini-3.8-flash, falls back to OpenAI audio models)
+  // Ignore non-audio-output override models like gemini-3.8-flash that return HTTP 404 on OpenRouter
+  const envAudioModel = process.env.OPENROUTER_AUDIO_MODEL?.trim();
+  const safeEnvModel =
+    envAudioModel && !envAudioModel.includes("gemini-3.8-flash") ? envAudioModel : undefined;
+
   const audioChatModels = [
-    process.env.OPENROUTER_AUDIO_MODEL?.trim(),
-    "google/gemini-3.8-flash",
+    safeEnvModel,
     "openai/gpt-audio-mini",
     "openai/gpt-audio",
   ].filter((m): m is string => Boolean(m));
 
-  const readPrompt =
+  const systemVoiceInstruction =
     lang === "si"
-      ? `Read the following Sinhala message aloud verbatim with a warm, natural Sri Lankan voice. Say ONLY the exact words below, with no intro or extra commentary:\n\n${text}`
-      : `Read the following message aloud verbatim with a warm, natural conversational voice. Say ONLY the exact words below, with no intro or extra commentary:\n\n${text}`;
+      ? "You are Sera, a warm, friendly Sri Lankan voice assistant. Read the user's Sinhala message aloud verbatim with clear, natural Sri Lankan pronunciation and smooth conversational pacing. Do NOT add any intro, outro, translation, or extra words."
+      : "You are Sera, a warm, articulate voice assistant. Read the user's message aloud verbatim with natural, friendly, clear pronunciation and smooth pacing. Do NOT add any intro, outro, or extra words.";
 
   for (const model of [...new Set(audioChatModels)]) {
     try {
@@ -390,18 +409,21 @@ async function synthesizeOpenRouterTTS(
           model,
           modalities: ["text", "audio"],
           audio: {
-            voice: preferredVoice === "nova" ? "alloy" : preferredVoice,
-            format: "mp3",
+            voice,
+            format: "pcm16",
           },
           stream: true,
-          messages: [{ role: "user", content: readPrompt }],
+          messages: [
+            { role: "system", content: systemVoiceInstruction },
+            { role: "user", content: text },
+          ],
         }),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(22000),
       });
 
       if (!res.ok || !res.body) {
         const errTxt = await res.text().catch(() => "");
-        console.warn(`[OpenRouter Audio Chat] ${model} HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+        console.warn(`[OpenRouter Audio] ${model} HTTP ${res.status}: ${errTxt.slice(0, 180)}`);
         continue;
       }
 
@@ -419,19 +441,22 @@ async function synthesizeOpenRouterTTS(
             base64Parts.push(audioChunk);
           }
         } catch {
-          // ignore malformed SSE keepalive line
+          // ignore keepalive / partial SSE lines
         }
       }
 
       if (base64Parts.length > 0) {
-        const audioBuf = Buffer.from(base64Parts.join(""), "base64");
-        if (audioBuf.byteLength > 256) {
-          console.log(`[OpenRouter Audio Chat] Generated voice note via ${model} (${audioBuf.byteLength} bytes)`);
-          return audioBuf;
+        const pcmBuf = Buffer.from(base64Parts.join(""), "base64");
+        if (pcmBuf.byteLength > 1024) {
+          const wavBuf = pcmToWav(pcmBuf, 24000, 1, 16);
+          console.log(
+            `[OpenRouter Audio] Generated voice note via ${model} (voice=${voice}, wav=${wavBuf.length} bytes)`
+          );
+          return wavBuf;
         }
       }
     } catch (err: any) {
-      console.warn(`[OpenRouter Audio Chat Exception] ${model}:`, err?.message || err);
+      console.warn(`[OpenRouter Audio Exception] ${model}:`, err?.message || String(err));
     }
   }
 
@@ -439,23 +464,29 @@ async function synthesizeOpenRouterTTS(
 }
 
 /**
- * Generates an MP3 audio Buffer using OpenRouter TTS (primary), with fallback to Google TTS.
+ * Generates an audio Buffer (WAV from OpenRouter pcm16, or MP3 fallback from Google Translate TTS).
  * @param text The text to synthesize into spoken speech.
  * @param preferredLang "si" for Sinhala (default), or "en" for English.
+ * @param options Optional speaker flags (e.g. `isMom` for respectful tone).
  */
 export async function generateSinhalaTTS(
   text: string,
-  preferredLang?: "si" | "en"
+  preferredLang?: "si" | "en",
+  options?: { isMom?: boolean }
 ): Promise<Buffer | null> {
-  // 1. Prepare natural spoken script (converts Singlish / raw templates into natural spoken Sinhala or English)
-  const { text: spokenScript, lang } = await prepareSpokenScriptForVoiceNote(text, preferredLang);
+  // 1. Prepare natural spoken script
+  const { text: spokenScript, lang } = await prepareSpokenScriptForVoiceNote(
+    text,
+    preferredLang,
+    options
+  );
   if (!spokenScript) return null;
 
-  // 2. Primary: OpenRouter TTS (dedicated /audio/speech + streaming audio chat fallback)
+  // 2. Primary: OpenRouter Streaming Audio (`openai/gpt-audio-mini` -> `openai/gpt-audio`, pcm16 -> WAV)
   const openRouterAudio = await synthesizeOpenRouterTTS(spokenScript, lang);
   if (openRouterAudio) return openRouterAudio;
 
-  // 3. Optional Secondary: Direct Google Gemini / Cloud TTS only if explicitly configured & not denied
+  // 3. Optional Secondary: Direct Google Gemini / Cloud TTS (only if ENABLE_DIRECT_GOOGLE_TTS="true")
   if (getGoogleApiKey()) {
     const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript);
     if (geminiAudio) return geminiAudio;

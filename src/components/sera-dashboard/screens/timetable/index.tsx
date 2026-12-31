@@ -136,7 +136,40 @@ export default function Timetable(props: Props) {
                       >
                         Undo
                       </Button>
-                      <Button onClick={() => setExplaining(false)}>Keep it</Button>
+                      <Button
+                        onClick={async () => {
+                          setExplaining(false)
+                          try {
+                            await fetch('/api/brain', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                action: 'SAVE_TIMETABLE',
+                                timetable: {
+                                  person_name: 'අම්මා',
+                                  phone: '0774139621',
+                                  title: 'Daily Routine (AI Balanced)',
+                                  days_range: 'MON_TO_FRI',
+                                  is_active: true,
+                                  slots: plan.map((b, idx) => ({
+                                    id: b.id || `slot-${idx}`,
+                                    startTime: b.start,
+                                    endTime: b.end,
+                                    timeLabel: `${b.start} – ${b.end}`,
+                                    activity: b.text,
+                                    category: 'REST',
+                                    days: ['MON', 'TUE', 'WED', 'THU', 'FRI'],
+                                  })),
+                                },
+                              }),
+                            })
+                          } catch (err) {
+                            console.warn('Failed saving balanced timetable:', err)
+                          }
+                        }}
+                      >
+                        Keep it
+                      </Button>
                     </div>
                   </motion.div>
                 )}

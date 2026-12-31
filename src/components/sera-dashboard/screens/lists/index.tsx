@@ -39,54 +39,37 @@ type UserList = {
   items?: ListItem[]
 }
 
-const DEFAULT_STARTER_LISTS: UserList[] = [
-  {
-    id: 'starter-groceries',
-    title: 'Shared Groceries',
-    items: [
-      { id: 'g1', list_id: 'starter-groceries', item_text: 'Fresh milk for Ammi', is_checked: false },
-      { id: 'g2', list_id: 'starter-groceries', item_text: 'Tea leaves & Ginger', is_checked: true },
-      { id: 'g3', list_id: 'starter-groceries', item_text: 'Vegetables from market', is_checked: false },
-    ],
-  },
-  {
-    id: 'starter-lorry',
-    title: 'Lorry WP PP-8993 Maintenance',
-    items: [
-      { id: 'l1', list_id: 'starter-lorry', item_text: 'Check engine oil & brake fluid', is_checked: true },
-      { id: 'l2', list_id: 'starter-lorry', item_text: 'Rear tyre pressure inspection', is_checked: false },
-      { id: 'l3', list_id: 'starter-lorry', item_text: 'Keep SLAF pass copy in cabin', is_checked: false },
-    ],
-  },
-]
-
 type Props = Partial<typeof args> & ScreenProps
 
 export default function Lists(props: Props) {
   const { title = 'Lists', onNavigate, startNew } = { ...args, ...props }
-  const [lists, setLists] = useState<UserList[]>(DEFAULT_STARTER_LISTS)
-  const [activeListId, setActiveListId] = useState<string>('starter-groceries')
+  const [lists, setLists] = useState<UserList[]>([])
+  const [activeListId, setActiveListId] = useState<string>('')
   const [newItemText, setNewItemText] = useState('')
   const [isNewListModalOpen, setIsNewListModalOpen] = useState(startNew ?? false)
   const [newListTitle, setNewListTitle] = useState('')
   const [loading, setLoading] = useState(false)
 
-  // Load from backend
-  useEffect(() => {
-    async function loadLists() {
-      try {
-        const res = await fetch('/api/brain')
-        if (!res.ok) return
-        const data = await res.json()
-        if (data?.lists && Array.isArray(data.lists) && data.lists.length > 0) {
-          setLists(data.lists)
-          setActiveListId(data.lists[0].id)
-        }
-      } catch (err) {
-        console.warn('Failed to load lists from backend:', err)
+  // Load live lists from backend (synced with WhatsApp)
+  const loadLists = async () => {
+    try {
+      const res = await fetch('/api/brain')
+      if (!res.ok) return
+      const data = await res.json()
+      if (data?.lists && Array.isArray(data.lists)) {
+        setLists(data.lists)
+        setActiveListId((prev) => (prev && data.lists.some((l: UserList) => l.id === prev) ? prev : data.lists[0]?.id || ''))
       }
+    } catch (err) {
+      console.warn('Failed to load lists from backend:', err)
     }
-    loadLists()
+  }
+
+  useEffect(() => {
+    void loadLists()
+    const onRefresh = () => void loadLists()
+    window.addEventListener('sera:refresh', onRefresh)
+    return () => window.removeEventListener('sera:refresh', onRefresh)
   }, [])
 
   const activeList = lists.find((l) => l.id === activeListId) || lists[0]

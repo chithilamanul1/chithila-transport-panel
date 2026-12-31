@@ -858,7 +858,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
       messageText.includes("දින චර්යාව");
 
     if (!isExplicitlyNoVoice && (msg.isVoiceNote || /\b(?:voice|audio|katha|sound)\b/i.test(text))) {
-      generateSinhalaTTS(messageText)
+      generateSinhalaTTS(messageText, undefined, { isMom: isMomSender })
         .then(async (audioBuf) => {
           if (audioBuf) {
             await sendEvolutionWhatsAppVoice({
@@ -867,7 +867,7 @@ export async function handleInboundWhatsAppMessage(msg: InboundWhatsAppMessage):
             });
           }
         })
-        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err));
+        .catch((err) => console.warn("[Voice Reply Dispatch Error]", err?.message || err));
     }
   };
 
@@ -3591,7 +3591,7 @@ export async function formatFamilyExpenseSummaryReply(
 /**
  * Handles PO, Ref, Unpaid, and Summary lookups
  */
-async function processGeneralTransportQuery(text: string): Promise<string | null> {
+export async function processGeneralTransportQuery(text: string): Promise<string | null> {
   const q = text.trim().toLowerCase();
 
   // Fast direct Home & Family expenses summary command

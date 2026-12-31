@@ -13,11 +13,15 @@ export async function register() {
     );
 
     const { runMailSyncCycle } = await import("./lib/mailSync");
+    const { runReminderWatchdog } = await import("./lib/secondBrain");
 
     // Initial check shortly after server startup, then continuous 24/7 polling
     setTimeout(() => {
       void runMailSyncCycle({ force: false, background: true }).catch((err) =>
         console.warn("Initial 24/7 mail sync warning:", err)
+      );
+      void runReminderWatchdog().catch((err) =>
+        console.warn("Initial 24/7 reminder watchdog warning:", err)
       );
     }, 5000);
 
@@ -27,8 +31,18 @@ export async function register() {
       );
     }, intervalMs);
 
+    // Check due WhatsApp reminders every 15 seconds so 2-minute reminders fire right on time
+    const reminderTimer = setInterval(() => {
+      void runReminderWatchdog().catch((err) =>
+        console.warn("24/7 reminder watchdog warning:", err)
+      );
+    }, 15_000);
+
     if (typeof timer.unref === "function") {
       timer.unref();
+    }
+    if (typeof reminderTimer.unref === "function") {
+      reminderTimer.unref();
     }
   }
 }

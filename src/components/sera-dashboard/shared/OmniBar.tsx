@@ -33,13 +33,15 @@ export const OmniBar = forwardRef<HTMLInputElement, Props>(function OmniBar(
   const [menuOpen, setMenuOpen] = useState(false)
   const [noted, setNoted] = useState<string | null>(null)
   const [aiReply, setAiReply] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const [speechLang, setSpeechLang] = useState<'en-US' | 'si-LK'>('en-US')
 
   useEffect(() => {
     if (!noted && !aiReply) return
     const timer = setTimeout(() => {
       setNoted(null)
       setAiReply(null)
-    }, 7000)
+    }, 9000)
     return () => clearTimeout(timer)
   }, [noted, aiReply])
 
@@ -78,7 +80,7 @@ export const OmniBar = forwardRef<HTMLInputElement, Props>(function OmniBar(
       const recognition = new SpeechRec()
       recognition.continuous = false
       recognition.interimResults = true
-      recognition.lang = 'en-US'
+      recognition.lang = speechLang
       recognition.onresult = (event) => {
         const transcript = Array.from(event.results)
           .map((r) => r[0]?.transcript)
@@ -100,30 +102,41 @@ export const OmniBar = forwardRef<HTMLInputElement, Props>(function OmniBar(
       console.warn('Speech recognition start failed:', e)
       setListening(false)
     }
-  }, [listening])
+  }, [listening, speechLang])
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
     const query = text.trim()
-    if (!query) return
+    if (!query || sending) return
     setNoted(query)
+    setAiReply('Thinking…')
     setText('')
     setListening(false)
+    setSending(true)
 
     try {
-      const res = await fetch('/api/whatsapp/assistant', {
+      const res = await fetch('/api/brain/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: query }),
       })
-      if (res.ok) {
-        const data = await res.json()
-        if (data?.reply) {
-          setAiReply(data.reply)
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data?.reply) {
+        setAiReply(data.reply)
+        if (data.mutated && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sera:refresh'))
         }
+        if (data.navigateTo && onNavigate) {
+          setTimeout(() => onNavigate(data.navigateTo as Route), 500)
+        }
+      } else {
+        setAiReply(data?.error || 'Could not process that request. Please try again.')
       }
     } catch (err) {
       console.warn('Assistant dispatch error:', err)
+      setAiReply('Network error reaching Sera AI. Please check your connection.')
+    } finally {
+      setSending(false)
     }
   }
 
@@ -202,14 +215,24 @@ export const OmniBar = forwardRef<HTMLInputElement, Props>(function OmniBar(
             {input}
           </label>
           <div className="flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => onNavigate?.('/memory', { startNew: true })}
-              className="inline-flex h-9 items-center gap-2 rounded-full px-2.5 text-[13px] font-medium text-body transition-colors duration-150 hover:bg-field hover:text-ink"
-            >
-              <PaperclipIcon className="size-4" />
-              Attach
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onNavigate?.('/memory', { startNew: true })}
+                className="inline-flex h-9 items-center gap-2 rounded-full px-2.5 text-[13px] font-medium text-body transition-colors duration-150 hover:bg-field hover:text-ink"
+              >
+                <PaperclipIcon className="size-4" />
+                Attach
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpeechLang(speechLang === 'en-US' ? 'si-LK' : 'en-US')}
+                title="Switch voice recognition language"
+                className="inline-flex h-8 items-center rounded-full border border-line bg-field px-2.5 text-[11px] font-semibold text-body hover:text-ink"
+              >
+                {speechLang === 'en-US' ? 'EN' : 'සිං'}
+              </button>
+            </div>
             {submit}
           </div>
         </form>
@@ -284,7 +307,7 @@ const pop = {
 
 const QUICK_ADD: { route: Route; label: string; icon: typeof BellIcon }[] = [
   { route: '/reminders', label: 'New reminder', icon: BellIcon },
-  { route: '/tasks', label: 'New board', icon: CircleCheckIcon },
+  { route: '/tasks', label: 'New task', icon: CircleCheckIcon },
   { route: '/lists', label: 'New list', icon: ListChecksIcon },
   { route: '/memory', label: 'Save something', icon: LayersIcon },
 ]
