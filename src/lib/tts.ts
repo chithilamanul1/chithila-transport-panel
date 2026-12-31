@@ -1,17 +1,17 @@
 /**
- * Sinhala & Multilingual Google Text-to-Speech (TTS) Engine
- * Generates natural, human-sounding audio responses for WhatsApp Voice Notes (PTT).
- *
- * Supported engines (Cascading with automatic fallback):
- * 1. Google Gemini 2.5 / 2.0 / 3.8 Flash Multimodal Audio TTS with studio-grade delivery & emotion
- * 2. Google Cloud Text-to-Speech API (Journey / Neural2 South Asian voices via GOOGLE_TTS_API_KEY)
- * 3. Modern Google Neural Speech Model (with authentic Sri Lankan Sinhala & Singlish phonetics)
+ * Sinhala & Multilingual Text-to-Speech (TTS) Engine
+ * Primary Engine: OpenRouter TTS (POST /api/v1/audio/speech + Chat Completions audio stream fallback)
+ * Fallback Engine: Google Translate TTS (audio/mp3) if OpenRouter TTS is unavailable
  */
 
 /**
  * Gets the active Google AI / Cloud API key, preferring valid keys starting with 'AIzaSy'.
  */
+// Cooldown cache so a revoked/403 Google key doesn't spam 4 failed HTTP calls per voice note
+let googleKeyDeniedUntil = 0;
+
 function getGoogleApiKey(): string {
+  if (Date.now() < googleKeyDeniedUntil) return "";
   const ttsKey = (process.env.GOOGLE_TTS_API_KEY || "").trim();
   const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
   const googleKey = (process.env.GOOGLE_API_KEY || "").trim();
@@ -257,7 +257,14 @@ async function synthesizeGeminiFlashTTS(
 
       if (!res.ok) {
         const errText = await res.text().catch(() => "");
-        console.warn(`[Gemini Flash TTS] Model ${model} returned HTTP ${res.status}: ${errText.slice(0, 160)}`);
+        if (res.status === 401 || res.status === 403) {
+          googleKeyDeniedUntil = Date.now() + 60 * 60 * 1000;
+          console.warn(
+            `[Gemini Flash TTS] API key returned HTTP ${res.status} (${model}) — skipping direct Gemini TTS for 1 hour and using fallback voice.`
+          );
+          return null;
+        }
+        console.warn(`[Gemini Flash TTS] Model ${model} returned HTTP ${res.status}: ${errText.slice(0, 120)}`);
         continue;
       }
 
@@ -328,6 +335,10 @@ async function synthesizeGoogleCloudTTS(text: string, lang: "si" | "en" = "en"):
           console.log(`[Google Cloud TTS] Synthesized audio with ${voice.name} (${lang})`);
           return Buffer.from(data.audioContent, "base64");
         }
+      } else if (res.status === 401 || res.status === 403) {
+        googleKeyDeniedUntil = Date.now() + 60 * 60 * 1000;
+        console.warn(`[Google Cloud TTS] API key returned HTTP ${res.status} — skipping for 1 hour.`);
+        return null;
       }
     } catch (err: any) {
       console.warn(`[Google Cloud TTS Exception for ${voice.name}]`, err?.message || err);
@@ -338,7 +349,137 @@ async function synthesizeGoogleCloudTTS(text: string, lang: "si" | "en" = "en"):
 }
 
 /**
- * Generates an MP3 audio Buffer using Google's Neural Sinhala Speech Model.
+ * Synthesizes expressive, natural speech via OpenRouter.
+ * 1. Tries OpenRouter dedicated TTS endpoint: POST /api/v1/audio/speech
+ * 2. Falls back to OpenRouter Chat Completions streaming audio output (modalities: ["text", "audio"])
+ */
+async function synthesizeOpenRouterTTS(
+  text: string,
+  lang: "si" | "en" = "si"
+): Promise<Buffer | null> {
+  const openRouterKey = (process.env.OPENROUTER_API_KEY || "").trim();
+  if (!openRouterKey) return null;
+
+  const referer = process.env.NEXT_PUBLIC_APP_URL || "https://panel.seranex.lk";
+  const preferredVoice = (process.env.OPENROUTER_TTS_VOICE || "nova").trim();
+
+  // 1. Dedicated OpenRouter /api/v1/audio/speech endpoint
+  const speechModels = [
+    process.env.OPENROUTER_TTS_MODEL?.trim(),
+    "openai/gpt-4o-mini-tts",
+    "openai/tts-1",
+  ].filter((m): m is string => Boolean(m));
+
+  for (const model of [...new Set(speechModels)]) {
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/audio/speech", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": referer,
+          "X-Title": "Sera AI WhatsApp TTS",
+        },
+        body: JSON.stringify({
+          model,
+          input: text,
+          voice: preferredVoice,
+          response_format: "mp3",
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (res.ok) {
+        const arrBuf = await res.arrayBuffer();
+        if (arrBuf.byteLength > 256) {
+          console.log(`[OpenRouter TTS] Generated voice note via /audio/speech (${model}, ${arrBuf.byteLength} bytes)`);
+          return Buffer.from(arrBuf);
+        }
+      } else {
+        const errTxt = await res.text().catch(() => "");
+        console.warn(`[OpenRouter TTS /audio/speech] ${model} HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+      }
+    } catch (err: any) {
+      console.warn(`[OpenRouter TTS /audio/speech Exception] ${model}:`, err?.message || err);
+    }
+  }
+
+  // 2. OpenRouter Chat Completions streaming audio output
+  const audioChatModels = [
+    process.env.OPENROUTER_AUDIO_MODEL?.trim(),
+    "openai/gpt-audio-mini",
+    "openai/gpt-audio",
+  ].filter((m): m is string => Boolean(m));
+
+  const readPrompt =
+    lang === "si"
+      ? `Read the following Sinhala message aloud verbatim with a warm, natural Sri Lankan voice. Say ONLY the exact words below, with no intro or extra commentary:\n\n${text}`
+      : `Read the following message aloud verbatim with a warm, natural conversational voice. Say ONLY the exact words below, with no intro or extra commentary:\n\n${text}`;
+
+  for (const model of [...new Set(audioChatModels)]) {
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": referer,
+          "X-Title": "Sera AI WhatsApp Audio Output",
+        },
+        body: JSON.stringify({
+          model,
+          modalities: ["text", "audio"],
+          audio: {
+            voice: preferredVoice === "nova" ? "alloy" : preferredVoice,
+            format: "mp3",
+          },
+          stream: true,
+          messages: [{ role: "user", content: readPrompt }],
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+
+      if (!res.ok || !res.body) {
+        const errTxt = await res.text().catch(() => "");
+        console.warn(`[OpenRouter Audio Chat] ${model} HTTP ${res.status}: ${errTxt.slice(0, 140)}`);
+        continue;
+      }
+
+      const rawStream = await res.text();
+      const base64Parts: string[] = [];
+      for (const line of rawStream.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const audioChunk = parsed?.choices?.[0]?.delta?.audio?.data;
+          if (typeof audioChunk === "string" && audioChunk.length > 0) {
+            base64Parts.push(audioChunk);
+          }
+        } catch {
+          // ignore malformed SSE keepalive line
+        }
+      }
+
+      if (base64Parts.length > 0) {
+        const audioBuf = Buffer.from(base64Parts.join(""), "base64");
+        if (audioBuf.byteLength > 256) {
+          console.log(`[OpenRouter Audio Chat] Generated voice note via ${model} (${audioBuf.byteLength} bytes)`);
+          return audioBuf;
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[OpenRouter Audio Chat Exception] ${model}:`, err?.message || err);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Generates an MP3 audio Buffer using OpenRouter TTS (primary), with fallback to Google TTS.
  * @param text The text to synthesize into spoken speech.
  * @param preferredLang "si" for Sinhala (default), or "en" for English.
  */
@@ -346,19 +487,24 @@ export async function generateSinhalaTTS(
   text: string,
   preferredLang?: "si" | "en"
 ): Promise<Buffer | null> {
-  // 1. Prepare natural spoken script (converts Singlish / raw templates into natural spoken Sinhala)
+  // 1. Prepare natural spoken script (converts Singlish / raw templates into natural spoken Sinhala or English)
   const { text: spokenScript, lang } = await prepareSpokenScriptForVoiceNote(text, preferredLang);
   if (!spokenScript) return null;
 
-  // 2. Primary: Synthesize with Google Gemini Flash Multimodal Audio TTS (supports Sinhala, Singlish & English)
-  const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript);
-  if (geminiAudio) return geminiAudio;
+  // 2. Primary: OpenRouter TTS (dedicated /audio/speech + streaming audio chat fallback)
+  const openRouterAudio = await synthesizeOpenRouterTTS(spokenScript, lang);
+  if (openRouterAudio) return openRouterAudio;
 
-  // 3. Secondary: Google Cloud Text-to-Speech API (Journey / Neural2 voices)
-  const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript, lang);
-  if (cloudAudio) return cloudAudio;
+  // 3. Optional Secondary: Direct Google Gemini / Cloud TTS only if explicitly configured & not denied
+  if (getGoogleApiKey()) {
+    const geminiAudio = await synthesizeGeminiFlashTTS(spokenScript);
+    if (geminiAudio) return geminiAudio;
 
-  // 4. Fallback: Synthesize with Google's Neural Sinhala / Multilingual Speech Model
+    const cloudAudio = await synthesizeGoogleCloudTTS(spokenScript, lang);
+    if (cloudAudio) return cloudAudio;
+  }
+
+  // 4. Final Fallback: Google Translate TTS (audio/mp3)
   const chunks = splitIntoTTSChunks(spokenScript, 160);
   const audioBuffers: Buffer[] = [];
 

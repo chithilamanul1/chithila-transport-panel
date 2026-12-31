@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { AdminDashboard } from "@/components/AdminDashboard";
+import { DashboardViewSwitcher } from "@/components/DashboardViewSwitcher";
 import { getSessionUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -13,5 +13,5 @@ export default async function DashboardPage() {
     redirect("/driver");
   }
 
-  return <AdminDashboard user={user} demoMode={process.env.DEMO_MODE === "true"} />;
+  return <DashboardViewSwitcher user={user} demoMode={process.env.DEMO_MODE === "true"} />;
 }

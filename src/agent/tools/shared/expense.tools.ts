@@ -68,3 +68,74 @@ export const summarizeExpensesLkrTool: AgentTool = {
     };
   },
 };
+
+export const deleteExpenseLkrTool: AgentTool = {
+  name: "delete_expense_lkr",
+  description:
+    "Deletes one specific or the most recent accidentally added expense in LKR. Supports matching by expense ID, amount, or merchant/description keyword.",
+  adminOnly: false,
+  schema: z.object({
+    expense_id: z.string().optional().describe("Exact expense UUID if known"),
+    amount_lkr: z.number().positive().optional().describe("Amount in LKR to match"),
+    merchant_query: z.string().optional().describe("Merchant, category, or description keyword to match"),
+  }),
+  execute: async (args, context) => {
+    const deleted = await expenseRepository.deleteLatestOrMatchingExpense({
+      userId: context.user.id,
+      workspace: context.user.role === "admin" ? context.workspace : undefined,
+      expenseId: args.expense_id,
+      amountLkr: args.amount_lkr,
+      merchantQuery: args.merchant_query,
+    });
+
+    if (!deleted) {
+      return {
+        success: false,
+        error: "No matching expense found to delete.",
+      };
+    }
+
+    return {
+      success: true,
+      result: {
+        deleted_id: deleted.id,
+        amount: formatLKR(Number(deleted.amount_lkr)),
+        merchant: deleted.merchant,
+        category: deleted.category,
+        date: deleted.expense_date,
+      },
+    };
+  },
+};
+
+export const clearAllExpensesLkrTool: AgentTool = {
+  name: "clear_all_expenses_lkr",
+  description:
+    "Clears ALL logged expenses for the current user so they can reset test data and start fresh from LKR 0.00. Only call when the user explicitly confirms they want to wipe all expenses.",
+  adminOnly: false,
+  schema: z.object({
+    confirmed: z.boolean().describe("Must be true only after the user explicitly confirmed clearing all expenses"),
+  }),
+  execute: async (args, context) => {
+    if (!args.confirmed) {
+      return {
+        success: false,
+        error: "Confirmation required before clearing all expenses.",
+      };
+    }
+
+    const cleared = await expenseRepository.clearAllExpenses({
+      userId: context.user.id,
+      workspace: context.user.role === "admin" ? context.workspace : undefined,
+    });
+
+    return {
+      success: true,
+      result: {
+        deleted_count: cleared.deleted_count,
+        deleted_total: formatLKR(cleared.deleted_total_lkr),
+        remaining_total: formatLKR(0),
+      },
+    };
+  },
+};

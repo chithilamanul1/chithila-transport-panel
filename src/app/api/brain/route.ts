@@ -22,7 +22,13 @@ import {
   getFamilyExpenseMonthlySummary,
   createFamilyExpense,
   deleteFamilyExpense,
+  clearAllFamilyExpenses,
+  listUserTimetables,
+  saveUserTimetable,
+  deleteUserTimetable,
+  formatTimetableForWhatsApp,
 } from "@/lib/db";
+import { sendEvolutionWhatsApp } from "@/lib/evolution";
 
 export async function GET() {
   const user = await getSessionUser();
@@ -34,7 +40,7 @@ export async function GET() {
     const ownerId = user.id;
     const phone = user.phone || "";
 
-    const [reminders, memories, lists, tasks, taskBoard, familyExpenses, expenseSummary] = await Promise.all([
+    const [reminders, memories, lists, tasks, taskBoard, familyExpenses, expenseSummary, timetables] = await Promise.all([
       listUserReminders(ownerId).then((res) => {
         if (!res.length && phone) return listUserReminders(phone);
         return res;
@@ -45,6 +51,7 @@ export async function GET() {
       getUserOrCreateTaskBoard(ownerId),
       listFamilyExpenses({ limit: 50 }),
       getFamilyExpenseMonthlySummary(),
+      listUserTimetables(ownerId),
     ]);
 
     return NextResponse.json({
@@ -56,6 +63,7 @@ export async function GET() {
       taskBoard,
       familyExpenses,
       expenseSummary,
+      timetables,
     });
   } catch (err) {
     console.error("GET /api/brain error:", err);
@@ -219,6 +227,80 @@ export async function POST(req: Request) {
       if (!expenseId) return NextResponse.json({ error: "expenseId is required" }, { status: 400 });
       const deleted = await deleteFamilyExpense(expenseId);
       return NextResponse.json({ success: true, deleted });
+    }
+
+    if (action === "CLEAR_ALL_EXPENSES") {
+      const { member } = body;
+      const result = await clearAllFamilyExpenses({
+        member: member || "ALL",
+      });
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (action === "SAVE_TIMETABLE") {
+      const { timetable } = body;
+      if (!timetable || !timetable.person_name) {
+        return NextResponse.json({ error: "timetable with person_name is required" }, { status: 400 });
+      }
+      const saved = await saveUserTimetable({
+        ...timetable,
+        owner_id: ownerId,
+      });
+      return NextResponse.json({ success: true, timetable: saved });
+    }
+
+    if (action === "DELETE_TIMETABLE") {
+      const { timetableId } = body;
+      if (!timetableId) return NextResponse.json({ error: "timetableId is required" }, { status: 400 });
+      const deleted = await deleteUserTimetable(timetableId);
+      return NextResponse.json({ success: true, deleted });
+    }
+
+    if (action === "SEND_TIMETABLE_WHATSAPP") {
+      const { timetableId, targetPhone, plan, personName } = body;
+      let formattedMessage = "";
+
+      if (Array.isArray(plan) && plan.length > 0) {
+        formattedMessage = `*🌸 ${personName || "අම්මාගේ"} දෛනික කාලසටහන (Daily Routine)*\n_සඳුදා සිට සිකුරාදා දක්වා_\n\n` +
+          plan.map((b: { start?: string; end?: string; text?: string; emoji?: string }) => `⏰ *${b.start} - ${b.end}*: ${b.emoji || "🔹"} ${b.text}`).join("\n") +
+          `\n\n_— ආදරණීය සේරා (Sera) ☁️💜_`;
+
+        // Automatically persist or update the timetable in DB
+        await saveUserTimetable({
+          owner_id: ownerId,
+          person_name: personName || "අම්මා",
+          phone: targetPhone || "0774139621",
+          title: "Daily Routine",
+          days_range: "MON_TO_FRI",
+          slots: plan.map((b: { id?: string; start?: string; end?: string; text?: string; emoji?: string }, idx: number) => ({
+            id: b.id || `slot-${idx}`,
+            startTime: b.start || "04:00",
+            endTime: b.end || "05:00",
+            timeLabel: `${b.start || "04:00"} – ${b.end || "05:00"}`,
+            activity: b.text || "Daily activity",
+            category: "REST" as const,
+            days: ["MON", "TUE", "WED", "THU", "FRI"] as ("MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN")[],
+          })),
+          is_active: true,
+        }).catch((e) => console.warn("Failed saving timetable during send:", e));
+      } else {
+        const allTimetables = await listUserTimetables(ownerId);
+        const target = allTimetables.find((t) => t.id === timetableId) || allTimetables[0];
+        if (!target) {
+          return NextResponse.json({ error: "Timetable not found" }, { status: 404 });
+        }
+        formattedMessage = formatTimetableForWhatsApp(target);
+      }
+
+      const rawPhone = (targetPhone || "0774139621").replace(/\D/g, "");
+      const phoneToUse = rawPhone.startsWith("0") ? "94" + rawPhone.slice(1) : (rawPhone.startsWith("94") ? rawPhone : "94" + rawPhone);
+
+      const sent = await sendEvolutionWhatsApp({
+        to: phoneToUse,
+        message: formattedMessage,
+      });
+
+      return NextResponse.json({ success: true, sent, phone: phoneToUse });
     }
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });

@@ -721,3 +721,38 @@ export interface AutopilotRuleRecord {
   updated_at: string;
 }
 
+// --- Daily Routines & School-Style Timetables ---
+export type TimetableCategory =
+  | "COOKING"
+  | "LAUNDRY"
+  | "CLEANING"
+  | "BUSINESS"
+  | "PERSONAL"
+  | "REST";
+
+export interface TimetableSlot {
+  id: string;
+  startTime: string; // "04:00"
+  endTime: string;   // "05:30"
+  timeLabel: string; // "04:00 AM – 05:30 AM"
+  activity: string;  // e.g. "නැගිටීම සහ දරුවන්ට උදෑසන ආහාරය පිළියෙල කිරීම"
+  category: TimetableCategory;
+  days: ("MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN")[];
+  notes?: string;
+  completed?: boolean;
+}
+
+export interface UserTimetableRecord {
+  id: string;
+  owner_id: string;
+  person_name: string; // "Ammi" | "Chithila"
+  phone?: string | null;
+  title: string;
+  description?: string;
+  days_range: "MON_TO_FRI" | "ALL_WEEK" | "CUSTOM";
+  slots: TimetableSlot[];
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+

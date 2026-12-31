@@ -3,12 +3,100 @@
 :root {
   --background: #f8fafc;
   --foreground: #0f172a;
+
+  --color-shell: #ece6f4;
+  --color-canvas: #fbf9fe;
+  --color-surface: #ffffff;
+  --color-field: #f1ecf7;
+  --color-tint: #f0e9f9;
+  --color-tint-strong: #e5daf4;
+  --color-line: #e4dcef;
+
+  --color-ink: #1a1322;
+  --color-body: #4d435a;
+  --color-muted: #665b73;
+
+  --color-brand: #8b2fd6;
+  --color-brand-strong: #7423b8;
+  --color-brand-soft: #f3e8fd;
+  --color-accent: #7423b8;
+  --color-wordmark: #5b4bc4;
+  --color-pop: #db2777;
+  --color-success: #047857;
+  --color-danger: #b91c1c;
+
+  --shadow-soft: 0 8px 30px rgb(40 15 60 / 0.05);
+  --shadow-lift: 0 16px 40px rgb(40 15 60 / 0.14);
+  --shadow-dock: 0 12px 40px rgb(40 15 60 / 0.12);
+
+  --ease-strong: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --color-shell: #050307;
+  --color-canvas: #0e0913;
+  --color-surface: #17111d;
+  --color-field: #261d2f;
+  --color-tint: #221a2b;
+  --color-tint-strong: #33273f;
+  --color-line: #2e2438;
+
+  --color-ink: #f8f4fb;
+  --color-body: #cbc1d6;
+  --color-muted: #a195ae;
+
+  --color-brand: #9b3be0;
+  --color-brand-strong: #842bc7;
+  --color-brand-soft: #2f1b43;
+  --color-accent: #d7adff;
+  --color-wordmark: #f8f4fb;
+  --color-danger: #fca5a5;
+
+  --shadow-soft: 0 8px 30px rgb(0 0 0 / 0.25);
+  --shadow-lift: 0 16px 40px rgb(0 0 0 / 0.5);
+  --shadow-dock: 0 12px 40px rgb(0 0 0 / 0.5);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
+  --color-shell: var(--color-shell);
+  --color-canvas: var(--color-canvas);
+  --color-surface: var(--color-surface);
+  --color-field: var(--color-field);
+  --color-tint: var(--color-tint);
+  --color-tint-strong: var(--color-tint-strong);
+  --color-line: var(--color-line);
+  --color-ink: var(--color-ink);
+  --color-body: var(--color-body);
+  --color-muted: var(--color-muted);
+  --color-brand: var(--color-brand);
+  --color-brand-strong: var(--color-brand-strong);
+  --color-brand-soft: var(--color-brand-soft);
+  --color-accent: var(--color-accent);
+  --color-wordmark: var(--color-wordmark);
+  --color-pop: var(--color-pop);
+  --color-success: var(--color-success);
+  --color-danger: var(--color-danger);
+  --shadow-soft: var(--shadow-soft);
+  --shadow-lift: var(--shadow-lift);
+  --shadow-dock: var(--shadow-dock);
+  --ease-strong: var(--ease-strong);
+}
+
+@utility bg-aura {
+  background-color: var(--color-canvas);
+  background-image:
+    radial-gradient(46rem 32rem at 92% -4%, rgb(196 150 235 / 0.38), transparent 72%),
+    radial-gradient(44rem 30rem at 20% -10%, rgb(226 200 246 / 0.5), transparent 72%);
+  [data-theme='dark'] & {
+    background-image:
+      radial-gradient(46rem 32rem at 92% -4%, rgb(142 88 158 / 0.55), transparent 72%),
+      radial-gradient(44rem 34rem at 20% -10%, rgb(84 24 98 / 0.5), transparent 72%);
+  }
 }
 
 body {

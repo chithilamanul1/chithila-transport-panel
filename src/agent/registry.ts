@@ -18,6 +18,8 @@ import {
 import {
   logExpenseLkrTool,
   summarizeExpensesLkrTool,
+  deleteExpenseLkrTool,
+  clearAllExpensesLkrTool,
 } from "./tools/shared/expense.tools";
 import {
   generateChithilaInvoiceTool,
@@ -53,6 +55,8 @@ export class ToolRegistry {
     this.register(supersedeMemoryTool);
     this.register(logExpenseLkrTool);
     this.register(summarizeExpensesLkrTool);
+    this.register(deleteExpenseLkrTool);
+    this.register(clearAllExpensesLkrTool);
     this.register(generateChithilaInvoiceTool);
     this.register(generateSeranexInvoiceTool);
     this.register(generateAirForcePassTool);

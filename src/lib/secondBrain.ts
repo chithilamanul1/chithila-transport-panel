@@ -22,6 +22,8 @@ import {
   createFamilyExpense,
   deleteFamilyExpense,
   deleteLatestFamilyExpense,
+  clearAllFamilyExpenses,
+  listAllLists,
   toggleListItem,
   clearCompletedListItems,
   updateTaskColumn,
@@ -60,6 +62,7 @@ export interface IntentParseResult {
     | "CALENDAR_SCHEDULE"
     | "MEDITATE_MODE"
     | "EXPENSE_DELETE"
+    | "EXPENSE_CLEAR_ALL"
     | "UNKNOWN";
   data?: Record<string, any>;
 }
@@ -647,6 +650,24 @@ export async function executeSecondBrainCommand(params: {
     return `⚠️ Delete කිරීමට වියදමක් හමුවුණේ නැත (No matching expense found). Reply "expenses" to see logged expenses.`;
   }
 
+  // 0.45 EXPENSE CLEAR ALL (direct non-WhatsApp / dashboard helper)
+  if (intent.intent === "EXPENSE_CLEAR_ALL") {
+    const cleared = await clearAllFamilyExpenses({
+      member: intent.data?.member || "ALL",
+    });
+    if (cleared.deletedCount === 0) {
+      return `✨ No expenses found to clear — your expense list is already empty (RS 0.00).`;
+    }
+    return (
+      `🧹 *All Expenses Cleared!*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Records Removed:* ${cleared.deletedCount}\n` +
+      `• *Total Cleared:* RS ${cleared.deletedTotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `ඔක්කොම වියදම් අයින් කරලා RS 0.00 ඉඳන් අලුතින් පටන් ගන්න සූදානම්! ✅`
+    );
+  }
+
   // 0.5 LIST REMOVE
   if (intent.intent === "LIST_REMOVE" && intent.data) {
     const { item } = intent.data;
@@ -820,10 +841,10 @@ export async function executeSecondBrainCommand(params: {
     );
   }
 
-  // 3.6 MEDITATE & FOCUS MODE (Memorae Box Breathing 4-4-4-4)
+  // 3.6 MEDITATE & FOCUS MODE (Sera Box Breathing 4-4-4-4)
   if (intent.intent === "MEDITATE_MODE") {
     return (
-      `🧘 *Memorae Focus & Meditate Mode* (Box Breathing)\n` +
+      `🧘 *Sera Focus & Meditate Mode* (Box Breathing)\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `මචං, මහන්සි නම් හෝ stress එකක් දැනෙනවා නම් තත්පර කීපයකට ඇස් දෙක පියාගෙන මේ 4-4-4-4 Box Breathing එක කරමු:\n\n` +
       `1. 🌬️ *Inhale (හුස්ම ගන්න)* — තත්පර 4ක්\n` +
@@ -867,20 +888,38 @@ export async function executeSecondBrainCommand(params: {
     return `🧹 Cleared ${count} completed item(s) from your checklist!`;
   }
 
-  // 5. LIST VIEW
+  // 5. LIST VIEW (checks ALL lists belonging to the user so no real items are missed!)
   if (intent.intent === "LIST_VIEW") {
-    const list = await getUserOrCreateList(userIdOrPhone, "Personal Checklist");
-    const items = list.items || [];
+    const allLists = await listAllLists(userIdOrPhone);
+    const nonEmptyLists = allLists.filter((l) => (l.items || []).length > 0);
 
-    if (!items.length) {
+    if (!nonEmptyLists.length) {
       return `📝 *Your Checklist is Empty!*\n\nSend _"Add [item] to my list"_ to add items.`;
     }
 
-    const rendered = items.map((i, idx) => `${idx + 1}. [${i.is_checked ? "x" : " "}] ${i.item_text}`).join("\n");
+    if (nonEmptyLists.length === 1) {
+      const list = nonEmptyLists[0];
+      const items = list.items || [];
+      const rendered = items.map((i, idx) => `${idx + 1}. [${i.is_checked ? "x" : " "}] ${i.item_text}`).join("\n");
+      return (
+        `📝 *${list.title}* (${items.length} items)\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `${rendered}\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Send _"Add [item] to my list"_ to add more.`
+      );
+    }
+
+    const sections = nonEmptyLists.map((list) => {
+      const items = list.items || [];
+      const rendered = items.map((i, idx) => `${idx + 1}. [${i.is_checked ? "x" : " "}] ${i.item_text}`).join("\n");
+      return `📋 *${list.title}* (${items.length})\n${rendered}`;
+    });
+
     return (
-      `📝 *${list.title}* (${items.length} items)\n` +
+      `📝 *Your Saved Lists*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `${rendered}\n` +
+      `${sections.join("\n\n")}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `Send _"Add [item] to my list"_ to add more.`
     );
@@ -1104,7 +1143,7 @@ export async function executeSecondBrainCommand(params: {
   if (intent.intent === "AUTOPILOT_VIEW") {
     const rules = await listAutopilotRules(userIdOrPhone);
     let reply =
-      `⚡ *Autopilot Rules Engine (Memorae Smart Automations)*\n` +
+      `⚡ *Sera Autopilot Rules Engine*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n`;
 
     for (const r of rules) {
@@ -1232,14 +1271,15 @@ export async function synthesizeMemoraeRecallWithAI(params: {
   ).trim();
 
   const prompt =
-    `You are the Memorae personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +
+    `You are "Sera", the personal Second Brain AI for ${params.userName} in Sri Lanka.\n` +
     `The user asked: "${params.query}".\n` +
-    `Here are the relevant stored memories from their second brain:\n` +
+    `Here are the ONLY stored memories/facts returned from the database:\n` +
     params.memories.map((m) => `- ${m}`).join("\n") +
-    `\nAnswer the user's question directly, accurately, and concisely (1-2 sentences, Memorae style).\n` +
-    `For example, if asked 'What price did I give Javier?', answer: '€4,800. You told me on Tuesday.'\n` +
-    `If asked in Sinhala/Singlish, answer warmly in matching Sinhala/Singlish.\n` +
-    `Do not say 'According to your notes' or 'Based on your memory'. Answer directly like a smart friend with a photographic memory!`;
+    `\nSTRICT ACCURACY RULES:\n` +
+    `1. ONLY state facts, numbers, prices, or items that appear verbatim in the list above.\n` +
+    `2. NEVER invent, add, assume, or hallucinate any extra items, amounts, dates, or names that are NOT in the list above.\n` +
+    `3. If the stored memories do NOT directly answer the question, say clearly that you don't have that exact detail saved.\n` +
+    `4. Answer concisely (1-2 sentences). If asked in Sinhala or Singlish, answer accurately and naturally in matching Sinhala or Singlish.`;
 
   // 1. Primary Engine: OpenRouter (Fast & Resilient)
   if (openRouterKey) {
@@ -1253,10 +1293,10 @@ export async function synthesizeMemoraeRecallWithAI(params: {
           "X-Title": "Chithila Second Brain Recall",
         },
         body: JSON.stringify({
-          model: process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-3.8-flash",
+          model: process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-2.5-flash",
           messages: [{ role: "user", content: prompt }],
-          temperature: 0.2,
-          max_tokens: 180,
+          temperature: 0.1,
+          max_tokens: 500,
         }),
         signal: AbortSignal.timeout(7000),
       });

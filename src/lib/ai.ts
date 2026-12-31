@@ -240,6 +240,7 @@ export interface AssistantParsedAction {
     | "EXPENSE_LOG"
     | "EXPENSE_SUMMARY"
     | "EXPENSE_DELETE"
+    | "EXPENSE_CLEAR_ALL"
     | "TASK_DELETE"
     | "REMINDER_CANCEL"
     | "CALENDAR_SCHEDULE"
@@ -329,9 +330,49 @@ export async function parseAssistantBrainIntentWithAI(params: {
     process.env.OPENROUTER_FALLBACK_MODEL?.trim() ||
     "deepseek/deepseek-v4.1-flash-1214";
 
-  const systemPrompt = `You are the AI brain for the Chithila Transport & Seranex Digital WhatsApp Assistant in Sri Lanka.
-It serves both transport logistics for Dad/drivers AND the complete Memorae-style personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
-Users send instructions, voice note transcriptions, or questions in English, Sinhala, or Singlish.
+  const now = new Date();
+  const colomboDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Colombo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const colomboTime = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Colombo",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(now);
+  const colomboWeekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Colombo",
+    weekday: "long",
+  }).format(now);
+
+  const systemPrompt = `You are "Sera" (සේරා), the personal AI Second Brain and Operations Assistant for Chithila Transport, Seranex Digital, and family in Sri Lanka.
+Your identity and brand is "Sera", represented by an adorable, smiling white cloud with pastel bows and friendly purple eyes (logo: /brand/sera-logo.jpg).
+It serves both transport logistics for Dad/drivers AND the complete personal Second Brain for the user's day-to-day life (reminders, tasks, expenses, notes, checklists, daily briefings).
+Users send instructions, voice note transcriptions, or questions in English, Sinhala Unicode (සිංහල), or Singlish (Sinhala in Latin letters).
+
+CURRENT DATE & TIME (Asia/Colombo, UTC+5:30):
+- Date: ${colomboDate} (${colomboWeekday})
+- Time: ${colomboTime}
+Use this exact date/time to resolve "today"/"ada"/"අද", "tomorrow"/"heta"/"හෙට", "anidda"/"අනිද්දා", weekdays, and exact reminder times.
+
+ACTION-FIRST EXECUTION RULE (CRITICAL):
+- Whenever the user asks you to DO something in English, Sinhala, or Singlish, ALWAYS map it to the exact executable action (NOT CONVERSATIONAL_REPLY and NOT UNKNOWN).
+- Do NOT return generic replies when an action matches! Extract every parameter accurately (amounts, names, dates, times, vehicles, NICs, list items, task titles, expense descriptions).
+- Examples of exact action mapping:
+  * "Clear all expenses and restart" / "වියදම් ඔක්කොම මකන්න" / "wiyadam okkoma clear karanna" -> EXPENSE_CLEAR_ALL
+  * "Remove the 500 expense I added by mistake" / "වැරදිලා දැම්ම වියදම අයින් කරන්න" -> EXPENSE_DELETE
+  * "Spent 3500 at Keells" / "කීල්ස් එකෙන් 3500ක් ගත්තා" / "kade giya 3500" -> EXPENSE_LOG
+  * "How much did I spend this month?" / "වියදම් කීයද?" / "viyadam monawada" -> EXPENSE_SUMMARY
+  * "Remind me tomorrow at 8am to call Bandara" / "හෙට උදේ 8ට බණ්ඩාරට කෝල් කරන්න මතක් කරන්න" -> REMINDER
+  * "Add milk and bread to my list" / "ලැයිස්තුවට කිරි දාන්න" -> LIST_ADD
+  * "What's on my list?" / "මගේ ලැයිස්තුවේ මොනවද තියෙන්නේ?" -> LIST_VIEW
+  * "What do I have today?" / "අද මොනවද තියෙන්නේ?" -> BRIEFING_TODAY
+  * "Make an Air Force pass for Bandara tomorrow" / "බණ්ඩාරට හෙට එයාර් ෆෝස් පාස් එකක් හදන්න" -> CREATE_PASS
+  * "Remember Nimal's number is 0771234567" / "නිමල්ගේ නම්බර් එක 0771234567 කියලා මතක තියාගන්න" -> REMEMBER
+  * "What is Nimal's number?" / "නිමල්ගේ නම්බර් එක මොකක්ද?" -> RECALL
 
 CRITICAL SENDER CONTEXT & CULTURAL RESPECT RULES:
 ${
@@ -438,14 +479,38 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
   - params.expenseMember: "MOM" (if asked specifically for Amma/Mom), "DAD" (if asked for Dad), "HOME" (if asked for home bills), "ME" (if asked for own), or "ALL" (if total/overall)
   - params.expensePeriod: "TODAY" (if ada/today), "THIS_MONTH" (default), or "LAST_MONTH"
 
-- For "EXPENSE_DELETE":
-  Triggered when user asks to remove, delete, cancel, or undo an expense.
-  Examples: "delete last expense", "remove last expense", "cancel last expense", "undo expense", "wiyadam eka ain karanna", "viyadama delete karanna", "delete expense 3500", "remove 4500 expense", "kade giya wiyadama ain karanna".
+- For "EXPENSE_DELETE" (Remove ONE specific or last accidentally added expense):
+  Triggered when user asks to remove, delete, cancel, or undo a SINGLE expense (e.g. an expense added by mistake).
+  Examples (English, Singlish, Sinhala):
+  - "delete last expense", "remove last expense", "cancel last expense", "undo expense", "undo last expense"
+  - "I accidentally added an expense, remove it", "remove that expense", "delete 3500 expense"
+  - "wiyadam eka ain karanna", "viyadama delete karanna", "anthima wiyadama ain karanna", "waradila damma wiyadama ain karanna", "kade giya wiyadama ain karanna"
+  - "අන්තිම වියදම අයින් කරන්න", "වැරදිලා දැම්ම වියදම මකන්න", "රුපියල් 500 වියදම අයින් කරන්න", "ඒ වියදම අයින් කරන්න"
   Set "action": "EXPENSE_DELETE".
   Extract:
   - params.expenseAmount (number if specified)
-  - params.expenseTitle (description/text of the expense to delete)
+  - params.expenseTitle (description/text of the expense to delete, null if user just meant the last/most recent expense)
   - params.expenseMember (if specific member specified)
+
+- For "EXPENSE_CLEAR_ALL" (Clear ALL expenses & start fresh / production reset):
+  Triggered when user asks to clear, wipe, delete, or reset ALL expenses and start from zero / new.
+  Examples (English, Singlish, Sinhala):
+  - "clear all expenses", "delete all expenses", "reset expenses", "wipe all expenses", "start fresh with expenses", "remove all test expenses", "clear the expense list"
+  - "wiyadam okkoma clear karanna", "okkoma viyadam ain karanna", "viyadam list eka clear karanna", "okkoma wiyadam delete karala aluthin patan gamu", "wiyadam reset karanna"
+  - "වියදම් ඔක්කොම මකන්න", "ඔක්කොම වියදම් අයින් කරන්න", "වියදම් ලැයිස්තුව clear කරන්න", "වියදම් අලුතින් පටන් ගන්න"
+  Set "action": "EXPENSE_CLEAR_ALL".
+  Extract params.expenseMember ("ALL" by default, or "MOM"/"DAD"/"HOME"/"ME" only if explicitly scoped to one member).
+
+CRITICAL ANTI-HALLUCINATION & SINHALA ACCURACY RULES:
+- NEVER invent, guess, or fabricate ANY list items, expenses, reminders, tasks, phone numbers, prices, or facts that were NOT provided by the database!
+- If the user asks in Sinhala, Singlish, or English about what is in their list ("mage list eke monada thiyenne", "ලැයිස්තුවේ මොනවද තියෙන්නේ", "list eka ewanna"), ALWAYS set "action": "LIST_VIEW" so the real database items are returned. NEVER write a fake list in "replyText"!
+- If the user asks about their expenses ("වියදම් කීයද", "වියදම් මොනවද", "expenses list"), ALWAYS set "action": "EXPENSE_SUMMARY". NEVER invent amounts!
+- If the user asks about a saved fact, contact, or memory in Sinhala/Singlish/English ("අම්මගේ නම්බර් එක", "මතකද...", "recall"), ALWAYS set "action": "RECALL" with params.recallQuery.
+- If the user asks about today's tasks/reminders ("අද මොනවද තියෙන්නේ", "ada wada monada"), ALWAYS set "action": "BRIEFING_TODAY".
+
+UNWANTED REPLY / SILENCE RULE:
+- For casual one-word acknowledgments, noise, accidental messages, greetings that need no action, stickers, or unrelated chat NOT directed at Sera (e.g. "ok", "okay", "hari", "ela", "thanks", "thank you", "hmm", "hm", "aha", "bye", "👍", "🙏", random fragments with no question or command), set "action": "UNKNOWN" and "params.replyText": null so Sera stays QUIET and does NOT spam unwanted replies!
+- Only use "CONVERSATIONAL_REPLY" when the user is genuinely talking to Sera, asking a real question, or explicitly greeting Sera directly. Keep Sinhala replies natural, grammatical, concise, and polite.
 
 - For "TASK_DELETE":
   Triggered when user asks to delete or remove a task from their to-do list or Kanban board.
@@ -597,7 +662,7 @@ CRITICAL ANTI-TASK & QUESTION HANDLING RULE:
 
 Analyze the message and classify the intent into strict JSON with the following schema:
 {
-  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "TIMETABLE_GENERATE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
+  "action": "CREATE_PASS" | "SAVE_DRIVER" | "SERANEX_PROPOSAL" | "SERANEX_RECEIPT" | "SERANEX_INVOICE" | "CHITHILA_INVOICE" | "ADD_PO" | "INVOICE_PO" | "SEND_DOCUMENTS" | "REMINDER" | "TEAM_REMINDERS" | "REMEMBER" | "RECALL" | "LIST_ADD" | "LIST_VIEW" | "LIST_CHECK" | "LIST_CLEAR" | "TASK_ADD" | "TASK_DELETE" | "REMINDER_CANCEL" | "BRIEFING_TODAY" | "UNPAID_SUMMARY" | "BRAIN_DUMP" | "EXPENSE_LOG" | "EXPENSE_SUMMARY" | "EXPENSE_DELETE" | "EXPENSE_CLEAR_ALL" | "CALENDAR_SCHEDULE" | "MEDITATE_MODE" | "TIMETABLE_GENERATE" | "CONVERSATIONAL_REPLY" | "UNKNOWN",
   "confidence": number between 0 and 1,
   "params": {
     "driverName": string | null,
@@ -659,61 +724,123 @@ Analyze the message and classify the intent into strict JSON with the following 
 
 Return ONLY valid JSON. No markdown code blocks or extra text.`;
 
-  try {
-    let res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
-        "X-Title": "Chithila Transport AI Brain",
-      },
-      body: JSON.stringify({
-        model: chosenModel,
-        temperature: 0.1,
-        max_tokens: 450,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
-        ],
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
+function safeParseJsonObject(rawContent: string): AssistantParsedAction | null {
+  const cleaned = rawContent
+    .replace(/```json\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return null;
 
-    if (!res.ok && fallbackModel && fallbackModel !== chosenModel) {
-      console.warn(`[OpenRouter Brain] Primary model ${chosenModel} returned ${res.status}. Falling back to ${fallbackModel}...`);
-      res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
-          "X-Title": "Chithila Transport AI Brain (Fallback)",
-        },
-        body: JSON.stringify({
-          model: fallbackModel,
-          temperature: 0.1,
-          max_tokens: 450,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: `User message from ${params.senderName || "User"}: "${params.text}"` },
-          ],
-        }),
-        signal: AbortSignal.timeout(12000),
+  const candidate = jsonMatch[0];
+  try {
+    return JSON.parse(candidate) as AssistantParsedAction;
+  } catch {
+    // Repair common LLM JSON slips: trailing commas before } or ], and unescaped newlines
+    try {
+      const repaired = candidate
+        .replace(/,\s*([}\]])/g, "$1")
+        .replace(/\r?\n/g, " ");
+      return JSON.parse(repaired) as AssistantParsedAction;
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function callOpenRouterBrain(params: {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  title: string;
+  useJsonFormat: boolean;
+}): Promise<{ ok: boolean; status: number; content: string; errorText: string }> {
+  const bodyPayload: Record<string, unknown> = {
+    model: params.model,
+    temperature: 0.1,
+    max_tokens: 1200,
+    messages: [
+      { role: "system", content: params.systemPrompt },
+      { role: "user", content: params.userPrompt },
+    ],
+  };
+  if (params.useJsonFormat) {
+    bodyPayload.response_format = { type: "json_object" };
+  }
+
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+      "X-Title": params.title,
+    },
+    body: JSON.stringify(bodyPayload),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!res.ok) {
+    const errorText = await res.text().catch(() => "");
+    return { ok: false, status: res.status, content: "", errorText };
+  }
+
+  const payload = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return {
+    ok: true,
+    status: res.status,
+    content: payload.choices?.[0]?.message?.content?.trim() || "",
+    errorText: "",
+  };
+}
+
+  try {
+    const userPrompt = `User message from ${params.senderName || "User"}: "${params.text}"`;
+    const modelCandidates = [...new Set([
+      chosenModel,
+      fallbackModel,
+      "google/gemini-2.5-flash",
+    ].filter(Boolean))];
+
+    for (const modelName of modelCandidates) {
+      let resp = await callOpenRouterBrain({
+        apiKey,
+        model: modelName,
+        systemPrompt,
+        userPrompt,
+        title: "Sera AI Brain",
+        useJsonFormat: true,
       });
+
+      // If provider rejected response_format with 400, retry same model without it
+      if (!resp.ok && resp.status === 400) {
+        resp = await callOpenRouterBrain({
+          apiKey,
+          model: modelName,
+          systemPrompt,
+          userPrompt,
+          title: "Sera AI Brain",
+          useJsonFormat: false,
+        });
+      }
+
+      if (resp.ok && resp.content) {
+        const parsed = safeParseJsonObject(resp.content);
+        if (parsed && parsed.action) return parsed;
+        console.warn(
+          `[OpenRouter Brain] Invalid JSON from ${modelName}, trying next model. Sample: ${resp.content.slice(0, 180)}`
+        );
+      } else if (!resp.ok) {
+        console.warn(
+          `[OpenRouter Brain] Model ${modelName} returned HTTP ${resp.status}: ${resp.errorText.slice(0, 180)}`
+        );
+      }
     }
 
-    if (!res.ok) return null;
-
-    const payload = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = payload.choices?.[0]?.message?.content?.trim() || "";
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
-
-    const parsed = JSON.parse(jsonMatch[0]) as AssistantParsedAction;
-    return parsed;
+    return null;
   } catch (err) {
     console.warn("[OpenRouter Brain Error]", err);
     return null;

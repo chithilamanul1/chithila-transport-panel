@@ -48,6 +48,9 @@ import type {
   HabitLogRecord,
   AutopilotRuleRecord,
   AutopilotTriggerType,
+  UserTimetableRecord,
+  TimetableSlot,
+  TimetableCategory,
 } from "./types";
 
 interface LocalStore {
@@ -77,6 +80,7 @@ interface LocalStore {
   user_habits?: UserHabitRecord[];
   habit_logs?: HabitLogRecord[];
   autopilot_rules?: AutopilotRuleRecord[];
+  user_timetables?: UserTimetableRecord[];
 }
 
 export const DEFAULT_CLIENT_PROFILES: ClientProfile[] = [
@@ -4611,14 +4615,19 @@ export async function createMemory(
 }
 
 export async function searchMemories(ownerId: string, query: string): Promise<MemoryRecord[]> {
-  const stopWords = new Set(["what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for"]);
+  const stopWords = new Set([
+    "what", "is", "my", "the", "a", "an", "where", "who", "when", "why", "how", "tell", "show", "did", "we", "for",
+    "eka", "mokakda", "monawada", "monada", "kiyanna", "kiyapan", "mata", "mage", "ko", "thiyenne",
+    "මගේ", "මට", "මොකක්ද", "මොනවද", "කියන්න", "කෝ", "තියෙන්නේ",
+  ]);
   const rawTerms = query
     .toLowerCase()
-    .replace(/[^\w\s]/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
   const filteredTerms = rawTerms.filter((w) => w.length > 1 && !stopWords.has(w));
   const terms = filteredTerms.length > 0 ? filteredTerms : rawTerms;
+  if (terms.length === 0) return [];
 
   const store = await readLocalStore();
   const matched = (store.memories || []).filter((m) => {
@@ -5035,7 +5044,7 @@ export async function listFamilyExpenses(params?: {
       }
 
       const res = await pg.query(query, args);
-      if (res.rows && res.rows.length > 0) {
+      if (res.rows) {
         return res.rows.map((r: any) => ({
           id: r.id,
           owner_id: r.owner_id,
@@ -5114,26 +5123,114 @@ export async function deleteLatestFamilyExpense(params?: {
   amount?: number;
   descriptionQuery?: string;
 }): Promise<FamilyExpenseRecord | null> {
-  const expenses = await listFamilyExpenses({ limit: 50 });
+  const expenses = await listFamilyExpenses({
+    member: params?.member,
+    limit: 500,
+  });
   if (!expenses.length) return null;
+
+  // Scope softly to ownerId when matching records exist, otherwise check household list
+  const scoped =
+    params?.ownerId && expenses.some((e) => e.owner_id === params.ownerId)
+      ? expenses.filter((e) => e.owner_id === params.ownerId)
+      : expenses;
+
+  const stopWords = new Set([
+    "delete", "remove", "cancel", "undo", "clear", "expense", "expenses", "viyadam", "wiyadam", "viyadama", "wiyadama",
+    "bill", "last", "anthima", "eka", "ain", "karanna", "kranna", "makanna", "waradila", "damma", "damme", "accidentally",
+    "added", "that", "the", "my", "rs", "lkr", "වියදම", "වියදම්", "අන්තිම", "මකන්න", "අයින්", "කරන්න", "වැරදිලා", "දැම්මා",
+  ]);
+
+  const cleanedTerms = (params?.descriptionQuery || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !stopWords.has(w) && !/^\d+$/.test(w));
 
   let target: FamilyExpenseRecord | undefined;
 
-  if (params?.amount) {
-    target = expenses.find((e) => Math.abs(e.amount - params.amount!) < 1);
-  } else if (params?.descriptionQuery) {
-    const q = params.descriptionQuery.toLowerCase().trim();
-    target = expenses.find((e) => e.description.toLowerCase().includes(q) || e.category.toLowerCase().includes(q));
-  } else if (params?.member && params.member !== "ALL") {
-    target = expenses.find((e) => e.member === params.member);
-  } else {
-    target = expenses[0]; // Most recent expense
+  if (params?.amount && cleanedTerms.length > 0) {
+    target = scoped.find(
+      (e) =>
+        Math.abs(e.amount - params.amount!) < 1 &&
+        cleanedTerms.some(
+          (t) => e.description.toLowerCase().includes(t) || e.category.toLowerCase().includes(t)
+        )
+    );
+  }
+  if (!target && params?.amount) {
+    target = scoped.find((e) => Math.abs(e.amount - params.amount!) < 1);
+  }
+  if (!target && cleanedTerms.length > 0) {
+    target = scoped.find((e) =>
+      cleanedTerms.some(
+        (t) => e.description.toLowerCase().includes(t) || e.category.toLowerCase().includes(t)
+      )
+    );
+  }
+  if (!target && params?.descriptionQuery && !params?.amount && cleanedTerms.length === 0) {
+    target = scoped[0]; // Generic "delete last expense" / "වැරදිලා දැම්ම වියදම අයින් කරන්න"
+  }
+  if (!target && !params?.descriptionQuery && !params?.amount) {
+    target = scoped[0];
   }
 
   if (target) {
     return await deleteFamilyExpense(target.id);
   }
   return null;
+}
+
+export async function clearAllFamilyExpenses(params?: {
+  ownerId?: string;
+  member?: FamilyMember | "ALL";
+}): Promise<{ deletedCount: number; deletedTotal: number }> {
+  const existing = await listFamilyExpenses({
+    member: params?.member,
+    limit: 5000,
+  });
+
+  const targetMember = params?.member && params.member !== "ALL" ? params.member : undefined;
+  let pgDeletedCount = 0;
+  let pgDeletedTotal = 0;
+
+  const pg = getPgPool();
+  if (pg) {
+    try {
+      const sql = targetMember
+        ? "DELETE FROM family_expenses WHERE member = $1 RETURNING amount"
+        : "DELETE FROM family_expenses RETURNING amount";
+      const res = await pg.query(sql, targetMember ? [targetMember] : []);
+      pgDeletedCount = res.rowCount || res.rows.length;
+      pgDeletedTotal = res.rows.reduce((sum: number, r: any) => sum + (Number(r.amount) || 0), 0);
+    } catch (err) {
+      console.warn("[Postgres clearAllFamilyExpenses error]", err);
+    }
+  }
+
+  let localDeletedCount = 0;
+  let localDeletedTotal = 0;
+  await mutateLocalStore((store) => {
+    store.family_expenses = store.family_expenses || [];
+    if (targetMember) {
+      const toRemove = store.family_expenses.filter((e) => e.member === targetMember);
+      localDeletedCount = toRemove.length;
+      localDeletedTotal = toRemove.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      store.family_expenses = store.family_expenses.filter((e) => e.member !== targetMember);
+    } else {
+      localDeletedCount = store.family_expenses.length;
+      localDeletedTotal = store.family_expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      store.family_expenses = [];
+    }
+  });
+
+  return {
+    deletedCount: pgDeletedCount || localDeletedCount || existing.length,
+    deletedTotal:
+      pgDeletedTotal ||
+      localDeletedTotal ||
+      existing.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+  };
 }
 
 export async function getFamilyExpenseMonthlySummary(params?: {
@@ -5470,4 +5567,313 @@ export async function toggleAutopilotRule(
   await writeLocalStore(store);
 
   return { rule, success: true };
+}
+
+// ============================================================================
+// MEMORAE DAILY ROUTINES & SCHOOL-STYLE TIMETABLES
+// ============================================================================
+
+export function getAmmiDefaultTimetable(ownerId: string = "admin"): UserTimetableRecord {
+  return {
+    id: "timetable-ammi-default",
+    owner_id: ownerId,
+    person_name: "Ammi",
+    phone: "94774139621",
+    title: "අම්මාගේ සඳුදා - සිකුරාදා දින චර්යාව (Daily Routine Timetable)",
+    description: "Ammi's Mon-Fri routine: interval cooking, washing machine batches, tailoring, dinner before 7 PM, sleep at 9 PM.",
+    days_range: "MON_TO_FRI",
+    is_active: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    slots: [
+      {
+        id: "slot-1",
+        startTime: "04:00",
+        endTime: "05:30",
+        timeLabel: "04:00 AM – 05:30 AM",
+        activity: "අවදිවීම සහ දරුවන්ට පාසල් කෑම (ඉන්ටර්වල් එකට)",
+        category: "COOKING",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "පාන්දර 4:00 ට නැගිටීම. බබාලාට ඉන්ටර්වල් එකට ගෙනියන්න කෙටි කෑම පිළියෙල කිරීම.",
+      },
+      {
+        id: "slot-2",
+        startTime: "05:30",
+        endTime: "07:00",
+        timeLabel: "05:30 AM – 07:00 AM",
+        activity: "රෙදි සේදීම (1 වන වටය) සහ ගේ අතුගෑම",
+        category: "LAUNDRY",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "වොෂින් මැෂිමට පළමු වටයේ රෙදි දැමීම සහ නිවස අතුගා පිරිසිදු කිරීම.",
+      },
+      {
+        id: "slot-3",
+        startTime: "07:00",
+        endTime: "08:30",
+        timeLabel: "07:00 AM – 08:30 AM",
+        activity: "රෙදි සේදීම (2 වන වටය) සහ වේලෙන්න දැමීම",
+        category: "LAUNDRY",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "දෙවන වටයේ රෙදි මැෂිමට දැමීම සහ හෝදපු රෙදි වේලෙන්න දැමීම.",
+      },
+      {
+        id: "slot-4",
+        startTime: "08:30",
+        endTime: "09:30",
+        timeLabel: "08:30 AM – 09:30 AM",
+        activity: "උදෑසන ආහාරය ගැනීම, නෑම සහ පෞද්ගලික වැඩ",
+        category: "PERSONAL",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "උදෑසන ආහාරය ගැනීම, නෑම සහ පෞද්ගලික වැඩ කටයුතු සඳහා කාලය.",
+      },
+      {
+        id: "slot-5",
+        startTime: "09:30",
+        endTime: "13:00",
+        timeLabel: "09:30 AM – 01:00 PM",
+        activity: "මහන වැඩ & ව්‍යාපාර කටයුතු (High-Focus Time)",
+        category: "BUSINESS",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "මහන්න තියෙන ඇඳුම් සහ ව්‍යාපාර කටයුතු වෙනුවෙන් ප්‍රධාන නිදහස් කාලය.",
+      },
+      {
+        id: "slot-6",
+        startTime: "13:00",
+        endTime: "14:00",
+        timeLabel: "01:00 PM – 02:00 PM",
+        activity: "දවල් ආහාරය ගැනීම සහ සුළු විවේකය",
+        category: "COOKING",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "දවල් ආහාරය ගැනීම සහ විවේක සුවය.",
+      },
+      {
+        id: "slot-7",
+        startTime: "14:00",
+        endTime: "16:00",
+        timeLabel: "02:00 PM – 04:00 PM",
+        activity: "රෙදි නැවීම සහ හෙට දවසට සූදානම් වීම",
+        category: "CLEANING",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "වියලුණු රෙදි පිළිවෙලට නැවීම සහ හෙට දවසට අවශ්‍ය දෑ සූදානම් කිරීම.",
+      },
+      {
+        id: "slot-8",
+        startTime: "16:00",
+        endTime: "19:00",
+        timeLabel: "04:00 PM – 07:00 PM",
+        activity: "අමතර මහන වැඩ & රාත්‍රී කෑම පිසීම (7ට පෙර)",
+        category: "COOKING",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "අමතර ව්‍යාපාරික වැඩ සහ රාත්‍රී 7:00 ට පෙර රාත්‍රී කෑම පිස අවසන් කිරීම.",
+      },
+      {
+        id: "slot-9",
+        startTime: "19:00",
+        endTime: "21:00",
+        timeLabel: "07:00 PM – 09:00 PM",
+        activity: "රාත්‍රී ආහාරය, පවුලේ විවේකය සහ නින්දට යාම (09:00 PM)",
+        category: "REST",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "පවුලේ අය සමඟ රාත්‍රී ආහාරය ගැනීම, විවේකය සහ රාත්‍රී 9:00 ට නින්දට යාම.",
+      },
+    ],
+  };
+}
+
+export function getChithilaDefaultTimetable(ownerId: string = "admin"): UserTimetableRecord {
+  return {
+    id: "timetable-chithila-default",
+    owner_id: ownerId,
+    person_name: "Chithila",
+    phone: "94711770186",
+    title: "Chithila - Weekly Logistics & Routine Schedule",
+    description: "Core dispatch, Hayleys PO approvals, SLAF pass management, and invoicing.",
+    days_range: "MON_TO_FRI",
+    is_active: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    slots: [
+      {
+        id: "ch-1",
+        startTime: "06:30",
+        endTime: "07:30",
+        timeLabel: "06:30 AM – 07:30 AM",
+        activity: "Morning Routine & Dispatch Inbox Check",
+        category: "PERSONAL",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Coffee, check WhatsApp alerts, review incoming Hayleys PO notifications.",
+      },
+      {
+        id: "ch-2",
+        startTime: "07:30",
+        endTime: "09:00",
+        timeLabel: "07:30 AM – 09:00 AM",
+        activity: "Lorry Allocation (WP PP-8993) & Driver Passes",
+        category: "BUSINESS",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Confirm driver Bandara departure, verify Air Force gate passes.",
+      },
+      {
+        id: "ch-3",
+        startTime: "09:00",
+        endTime: "13:00",
+        timeLabel: "09:00 AM – 01:00 PM",
+        activity: "Core Logistics & Client Communications",
+        category: "BUSINESS",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Route monitoring, driver batta tracking, client updates.",
+      },
+      {
+        id: "ch-4",
+        startTime: "13:00",
+        endTime: "14:00",
+        timeLabel: "01:00 PM – 02:00 PM",
+        activity: "Lunch & Rest",
+        category: "COOKING",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Lunch with family.",
+      },
+      {
+        id: "ch-5",
+        startTime: "14:00",
+        endTime: "17:00",
+        timeLabel: "02:00 PM – 05:00 PM",
+        activity: "Invoicing & Statement Follow-ups",
+        category: "BUSINESS",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Accountant pack reviews, client billing, unpaid payment checks.",
+      },
+      {
+        id: "ch-6",
+        startTime: "17:00",
+        endTime: "19:00",
+        timeLabel: "05:00 PM – 07:00 PM",
+        activity: "Family Time & Wind Down",
+        category: "PERSONAL",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Evening tea, errands, relaxing.",
+      },
+      {
+        id: "ch-7",
+        startTime: "19:00",
+        endTime: "21:30",
+        timeLabel: "07:00 PM – 09:30 PM",
+        activity: "Tomorrow's SLAF Passes & Evening Recap",
+        category: "BUSINESS",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Final driver check, tomorrow morning gate passes, recap.",
+      },
+      {
+        id: "ch-8",
+        startTime: "21:30",
+        endTime: "22:30",
+        timeLabel: "09:30 PM – 10:30 PM",
+        activity: "Night Routine & Sleep",
+        category: "REST",
+        days: ["MON", "TUE", "WED", "THU", "FRI"],
+        notes: "Sleep.",
+      },
+    ],
+  };
+}
+
+export async function listUserTimetables(ownerIdOrPhone: string): Promise<UserTimetableRecord[]> {
+  const store = await readLocalStore();
+  store.user_timetables = store.user_timetables || [];
+
+  // Seed default timetables if none exist
+  if (!store.user_timetables.length) {
+    store.user_timetables.push(getAmmiDefaultTimetable("admin"), getChithilaDefaultTimetable("admin"));
+    await writeLocalStore(store);
+  }
+
+  const cleanQuery = (ownerIdOrPhone || "").replace(/\D/g, "");
+
+  return store.user_timetables.filter((t) => {
+    if (t.owner_id === ownerIdOrPhone) return true;
+    if (t.phone && cleanQuery && t.phone.replace(/\D/g, "").endsWith(cleanQuery.slice(-9))) return true;
+    if (ownerIdOrPhone === "admin" || ownerIdOrPhone === "chithila") return true;
+    return false;
+  });
+}
+
+export async function saveUserTimetable(
+  params: Partial<UserTimetableRecord> & { owner_id: string; person_name: string }
+): Promise<UserTimetableRecord> {
+  const store = await readLocalStore();
+  store.user_timetables = store.user_timetables || [];
+
+  const existingIdx = store.user_timetables.findIndex(
+    (t) =>
+      (params.id && t.id === params.id) ||
+      (t.person_name.toLowerCase() === params.person_name.toLowerCase() && t.owner_id === params.owner_id)
+  );
+
+  const now = new Date().toISOString();
+
+  if (existingIdx >= 0) {
+    const updated: UserTimetableRecord = {
+      ...store.user_timetables[existingIdx],
+      ...params,
+      updated_at: now,
+    };
+    store.user_timetables[existingIdx] = updated;
+    await writeLocalStore(store);
+    return updated;
+  }
+
+  const newRecord: UserTimetableRecord = {
+    id: params.id || `timetable-${Date.now()}`,
+    owner_id: params.owner_id,
+    person_name: params.person_name,
+    phone: params.phone || null,
+    title: params.title || `${params.person_name} - දින චර්යාව (Daily Routine)`,
+    description: params.description || "",
+    days_range: params.days_range || "MON_TO_FRI",
+    slots: params.slots || [],
+    is_active: params.is_active !== undefined ? params.is_active : true,
+    created_at: now,
+    updated_at: now,
+  };
+
+  store.user_timetables.push(newRecord);
+  await writeLocalStore(store);
+  return newRecord;
+}
+
+export async function deleteUserTimetable(id: string): Promise<boolean> {
+  const store = await readLocalStore();
+  store.user_timetables = store.user_timetables || [];
+  const initialLen = store.user_timetables.length;
+  store.user_timetables = store.user_timetables.filter((t) => t.id !== id);
+  if (store.user_timetables.length !== initialLen) {
+    await writeLocalStore(store);
+    return true;
+  }
+  return false;
+}
+
+export function formatTimetableForWhatsApp(timetable: UserTimetableRecord): string {
+  const isMom =
+    timetable.person_name.toLowerCase().includes("ammi") ||
+    timetable.person_name.toLowerCase().includes("mom") ||
+    (timetable.phone && timetable.phone.includes("0774139621"));
+
+  let msg = isMom
+    ? `🌸 *අම්මාගේ සඳුදා - සිකුරාදා දින චර්යාව (Daily Routine Timetable)* 🌸\n━━━━━━━━━━━━━━━━━━━━\n\n`
+    : `📋 *${timetable.title}*\n━━━━━━━━━━━━━━━━━━━━\n\n`;
+
+  timetable.slots.forEach((slot) => {
+    msg += `⏰ *${slot.timeLabel || `${slot.startTime} - ${slot.endTime}`}*\n👉 *${slot.activity}*\n`;
+    if (slot.notes) {
+      msg += `_${slot.notes}_\n`;
+    }
+    msg += `\n`;
+  });
+
+  if (isMom) {
+    msg += `✨ _අම්මාගේ දවස පහසු සහ සුවපහසු කරගැනීමට මෙම කාලසටහන සකස් කර ඇත. අවශ්‍ය පරිදි වෙනස් කරගත හැක._`;
+  }
+
+  return msg.trim();
 }

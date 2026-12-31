@@ -126,6 +126,68 @@ export class ExpenseRepository {
       items: res.rows,
     };
   }
+
+  async deleteLatestOrMatchingExpense(params: {
+    userId: string;
+    workspace?: string;
+    expenseId?: string;
+    amountLkr?: number;
+    merchantQuery?: string;
+  }): Promise<ExpenseRecord | null> {
+    if (params.expenseId) {
+      const res = await query<ExpenseRecord>(
+        `DELETE FROM expenses WHERE id = $1 AND user_id = $2 RETURNING *`,
+        [params.expenseId, params.userId]
+      );
+      return res.rows[0] || null;
+    }
+
+    let sql = `SELECT * FROM expenses WHERE user_id = $1`;
+    const args: any[] = [params.userId];
+    if (params.workspace) {
+      args.push(params.workspace);
+      sql += ` AND workspace = $${args.length}`;
+    }
+    if (params.amountLkr) {
+      args.push(params.amountLkr);
+      sql += ` AND ABS(amount_lkr - $${args.length}) < 1`;
+    }
+    if (params.merchantQuery) {
+      args.push(`%${params.merchantQuery.trim()}%`);
+      sql += ` AND (LOWER(COALESCE(merchant, '')) LIKE LOWER($${args.length}) OR LOWER(COALESCE(raw_text, '')) LIKE LOWER($${args.length}) OR LOWER(category) LIKE LOWER($${args.length}))`;
+    }
+    sql += ` ORDER BY created_at DESC LIMIT 1`;
+
+    const found = await query<ExpenseRecord>(sql, args);
+    const target = found.rows[0];
+    if (!target) return null;
+
+    const deleted = await query<ExpenseRecord>(
+      `DELETE FROM expenses WHERE id = $1 AND user_id = $2 RETURNING *`,
+      [target.id, params.userId]
+    );
+    return deleted.rows[0] || null;
+  }
+
+  async clearAllExpenses(params: {
+    userId: string;
+    workspace?: string;
+  }): Promise<{ deleted_count: number; deleted_total_lkr: number }> {
+    let sql = `DELETE FROM expenses WHERE user_id = $1`;
+    const args: any[] = [params.userId];
+    if (params.workspace) {
+      args.push(params.workspace);
+      sql += ` AND workspace = $${args.length}`;
+    }
+    sql += ` RETURNING amount_lkr`;
+
+    const res = await query<{ amount_lkr: string }>(sql, args);
+    const deletedTotal = res.rows.reduce((sum, r) => sum + Number(r.amount_lkr || 0), 0);
+    return {
+      deleted_count: res.rowCount || res.rows.length,
+      deleted_total_lkr: deletedTotal,
+    };
+  }
 }
 
 export const expenseRepository = new ExpenseRepository();

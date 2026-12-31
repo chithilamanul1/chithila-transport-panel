@@ -329,6 +329,30 @@ export function SecondBrainPanel() {
   };
 
   // --- EXPENSE ACTIONS ---
+  const handleClearAllExpenses = async () => {
+    if (familyExpenses.length === 0) return;
+    if (
+      !confirm(
+        `Clear ALL ${familyExpenses.length} expense record(s) and reset to RS 0.00 for production?\n\nThis cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    try {
+      setActionLoading(true);
+      await fetch("/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "CLEAR_ALL_EXPENSES", member: "ALL" }),
+      });
+      await fetchBrainData();
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleDeleteExpense = async (expenseId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!confirm("Are you sure you want to delete this expense record?")) return;
@@ -1177,13 +1201,26 @@ export function SecondBrainPanel() {
 
             {/* Expenses List */}
             <div className="md:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                  Logged Family Expenses ({familyExpenses.length})
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  Tip: Say _"delete last expense"_ or click 🗑️ to remove
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-bold text-slate-300 uppercase tracking-wider block">
+                    Logged Family Expenses ({familyExpenses.length})
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Tip: Say &quot;delete last expense&quot; or &quot;clear all expenses&quot; on WhatsApp
+                  </span>
+                </div>
+                {familyExpenses.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllExpenses}
+                    disabled={actionLoading}
+                    className="px-3 py-1.5 text-[11px] font-bold text-red-300 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-lg transition flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear All (Start Fresh)
+                  </button>
+                )}
               </div>
 
               <div className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1">
