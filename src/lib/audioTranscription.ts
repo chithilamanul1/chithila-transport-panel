@@ -53,57 +53,67 @@ export async function transcribeSinhalaAudio(params: TranscribeAudioParams): Pro
     "Translate the Sinhala meaning cleanly into English or clear Singlish so the system can extract intent, keeping names, vehicle numbers, phone numbers, NICs, money amounts, all chore details, and time references exact.\n" +
     "Output ONLY the transcribed text. Do not include any greeting, intro, conversational filler, quotation marks, or markdown explanations.";
 
-  // 1. Primary Engine: OpenRouter (Gemini Multimodal Audio)
+  // 1. Primary Engine: OpenRouter (Gemini 3.5 Flash for transcription, with automatic fallback)
   if (openRouterKey) {
-    try {
-      const chosenModel = process.env.OPENROUTER_DEFAULT_MODEL || "google/gemini-3.8-flash";
-      const modelToUse = chosenModel.includes("gemini") ? chosenModel : "google/gemini-3.8-flash";
+    const modelCandidates = [
+      ...new Set(
+        [
+          process.env.OPENROUTER_TRANSCRIBE_MODEL?.trim(),
+          "google/gemini-3.5-flash",
+          "google/gemini-3.8-flash",
+          "google/gemini-3.5-flash-lite",
+        ].filter((m): m is string => Boolean(m))
+      ),
+    ];
 
-      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openRouterKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
-          "X-Title": "Chithila Transport Speech AI",
-        },
-        body: JSON.stringify({
-          model: modelToUse,
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: promptText },
-                {
-                  type: "input_audio",
-                  input_audio: {
-                    data: cleanBase64,
-                    format: audioFormat,
+    for (const modelToUse of modelCandidates) {
+      try {
+        const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${openRouterKey}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://chithilatransport.lk",
+            "X-Title": "Chithila Transport Speech AI",
+          },
+          body: JSON.stringify({
+            model: modelToUse,
+            messages: [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: promptText },
+                  {
+                    type: "input_audio",
+                    input_audio: {
+                      data: cleanBase64,
+                      format: audioFormat,
+                    },
                   },
-                },
-              ],
-            },
-          ],
-          temperature: 0.1,
-          max_tokens: 1000,
-        }),
-        signal: AbortSignal.timeout(60000),
-      });
+                ],
+              },
+            ],
+            temperature: 0.1,
+            max_tokens: 1000,
+          }),
+          signal: AbortSignal.timeout(60000),
+        });
 
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        const content = data?.choices?.[0]?.message?.content?.trim();
-        if (content) {
-          const cleaned = content.replace(/^["']|["']$/g, "").trim();
-          console.log("[Audio Transcribed via OpenRouter]:", cleaned);
-          return cleaned;
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const content = data?.choices?.[0]?.message?.content?.trim();
+          if (content) {
+            const cleaned = content.replace(/^["']|["']$/g, "").trim();
+            console.log(`[Audio Transcribed via OpenRouter (${modelToUse})]:`, cleaned);
+            return cleaned;
+          }
+        } else {
+          const errText = await res.text().catch(() => "");
+          console.warn(`[OpenRouter Audio Transcribe Error] ${modelToUse}`, res.status, errText.slice(0, 180));
         }
-      } else {
-        const errText = await res.text().catch(() => "");
-        console.warn("[OpenRouter Audio Transcribe Error]", res.status, errText);
+      } catch (err) {
+        console.warn(`[OpenRouter Audio Transcribe Exception] ${modelToUse}`, err);
       }
-    } catch (err) {
-      console.warn("[OpenRouter Audio Transcribe Exception]", err);
     }
   }
 

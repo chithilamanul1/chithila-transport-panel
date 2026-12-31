@@ -362,10 +362,8 @@ export async function parseAssistantBrainIntentWithAI(params: {
   const dynamicMaxTokens = needsLargeOutput ? 1200 : 550;
 
   let chosenModel =
-    process.env.OPENROUTER_DEFAULT_MODEL?.trim() ||
-    params.model?.trim() ||
-    process.env.OPENROUTER_MODEL?.trim() ||
-    "google/gemini-3.8-flash";
+    process.env.OPENROUTER_BRAIN_MODEL?.trim() ||
+    "google/gemini-3.1-flash-lite";
 
   const fallbackModel =
     process.env.OPENROUTER_FALLBACK_MODEL?.trim() ||
@@ -844,6 +842,7 @@ async function callOpenRouterBrain(params: {
     const userPrompt = `User message from ${params.senderName || "User"}: "${params.text}"`;
     const modelCandidates = [...new Set([
       chosenModel,
+      "google/gemini-3.5-flash-lite",
       fallbackModel,
       "google/gemini-2.5-flash-lite",
     ].filter(Boolean))];
